@@ -1,3 +1,10 @@
+"""HTTP routes for the Breadth pane (``/api/breadth``).
+
+Lists stored breadth days, reports the manual-refresh job status, and kicks off
+a refresh. All data work lives in ``app.services.breadth``; this module only
+translates it to HTTP (status codes, key/conflict guards).
+"""
+
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 

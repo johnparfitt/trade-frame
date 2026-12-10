@@ -1,3 +1,5 @@
+"""Breadth pane request/response models (one stored day, refresh status)."""
+
 from datetime import date, datetime
 
 from pydantic import BaseModel, Field

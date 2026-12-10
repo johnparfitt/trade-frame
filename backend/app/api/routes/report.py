@@ -1,3 +1,10 @@
+"""HTTP routes for the Daily Market Report pane (``/api/report``).
+
+Lists stored reports, reports the manual-generate job status, kicks off a
+generation, and serves a stored report's raw UW JSON. The UW call + LLM
+analysis live in ``app.services.report``; this module only maps it to HTTP.
+"""
+
 from datetime import date
 
 from fastapi import APIRouter, Depends, HTTPException, Response, status

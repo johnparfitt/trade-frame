@@ -1,3 +1,5 @@
+"""Daily Market Report pane request/response models (stored report, status)."""
+
 from datetime import date, datetime
 
 from pydantic import BaseModel, Field

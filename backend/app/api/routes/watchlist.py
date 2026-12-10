@@ -1,3 +1,12 @@
+"""HTTP routes for the Watchlist pane (``/api/watchlist``).
+
+Lists enriched rows, adds/removes symbols, and exposes the on-demand SEC
+filing actions (combined "Analyze together" brief, single-filing "Review", and
+applying a confirmed review). Row enrichment lives in
+``app.services.watchlist``/``market_data``; the SEC actions in
+``app.services.sec_significance``. None of these endpoints run on a schedule.
+"""
+
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 

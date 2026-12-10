@@ -1,3 +1,11 @@
+"""Watchlist pane request/response models.
+
+``WatchlistRow`` is the enriched read model and must stay field-for-field in
+sync with ``SymbolSnapshot`` (see the CONTRACT note on that class). Also holds
+the symbol-add input and the SEC filing action models (brief, review, apply).
+Breadth and report models live in ``schemas_breadth``/``schemas_report``.
+"""
+
 from datetime import datetime
 
 from pydantic import BaseModel, Field, field_validator
