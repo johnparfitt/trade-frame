@@ -7,11 +7,11 @@ from datetime import date
 import httpx
 import pytest
 
+from app.services.http_util import redact_secrets
 from app.services.uw import (
     DAILY_REPORT_PATH,
     UW_CLIENT_API_ID,
     UnusualWhalesClient,
-    redact_secrets,
 )
 
 

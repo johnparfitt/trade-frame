@@ -28,10 +28,3 @@ Report needs `TF_UW_API_KEY` + `TF_ANTHROPIC_API_KEY` (model via `TF_LLM_MODEL`)
   column and you'll hit runtime errors. For now: delete the local SQLite file to
   let it recreate. If schemas start evolving often, add a lightweight migration
   path (Alembic, or a small ALTER bootstrap in `init_db`).
-- **`redact_secrets` duplication.** `backend/app/services/uw.py` (Bearer tokens)
-  and `backend/app/services/massive.py` (apiKey) each define their own
-  `redact_secrets` plus a copy-pasted "re-raise `HTTPStatusError` with a redacted
-  message" block. They're injected into the shared `JobRunner`
-  (`backend/app/services/jobs.py`) today. When a 3rd external client appears,
-  consolidate into a shared `services/http_util.py` (a `redact` composed of both
-  patterns + a `raise_redacted` helper).

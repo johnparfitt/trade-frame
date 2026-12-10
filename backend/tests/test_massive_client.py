@@ -7,7 +7,8 @@ from datetime import date
 import httpx
 import pytest
 
-from app.services.massive import MAX_TICKER_PAGES, MassiveClient, redact_secrets
+from app.services.http_util import redact_secrets
+from app.services.massive import MAX_TICKER_PAGES, MassiveClient
 
 
 def _client(handler, monkeypatch) -> MassiveClient:

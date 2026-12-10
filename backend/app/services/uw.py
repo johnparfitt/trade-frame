@@ -14,24 +14,18 @@ The token comes from config/env, never hardcoded.
 
 from __future__ import annotations
 
-import re
 from datetime import date
 from typing import Any, Protocol
 
 import httpx
+
+from .http_util import raise_redacted
 
 BASE_URL = "https://api.unusualwhales.com"
 DAILY_REPORT_PATH = "/api/market/daily-report"
 GEX_LEVELS_PATH = "/api/stock/{ticker}/gex-levels"
 ANALYST_RATINGS_PATH = "/api/screener/analysts"
 UW_CLIENT_API_ID = "100001"
-# Redact bearer tokens if they ever surface in an error string.
-_BEARER_RE = re.compile(r"(Bearer\s+)[^\s'\"]+", re.IGNORECASE)
-
-
-def redact_secrets(text: str) -> str:
-    """Strip bearer tokens from messages so they never hit the UI or logs."""
-    return _BEARER_RE.sub(r"\1REDACTED", text)
 
 
 class UnusualWhalesClientProtocol(Protocol):
@@ -114,11 +108,7 @@ class UnusualWhalesClient:
         try:
             response.raise_for_status()
         except httpx.HTTPStatusError as exc:
-            raise httpx.HTTPStatusError(
-                redact_secrets(str(exc)),
-                request=exc.request,
-                response=exc.response,
-            ) from None
+            raise_redacted(exc)
         data = response.json()
         if not isinstance(data, dict):
             return {}

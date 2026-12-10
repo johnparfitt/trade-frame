@@ -21,11 +21,11 @@ from app.config import get_settings
 from app.db.models import DailyReport
 from app.db.session import SessionLocal
 from app.services import llm
+from app.services.http_util import redact_secrets
 from app.services.jobs import JobRunner
 from app.services.uw import (
     UnusualWhalesClient,
     UnusualWhalesClientProtocol,
-    redact_secrets,
 )
 
 logger = logging.getLogger(__name__)

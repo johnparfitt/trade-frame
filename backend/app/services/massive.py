@@ -6,7 +6,6 @@ fake client; this module is the only place that talks to api.massive.com.
 
 from __future__ import annotations
 
-import re
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -15,16 +14,12 @@ from typing import Any, Protocol
 
 import httpx
 
+from .http_util import raise_redacted
+
 BASE_URL = "https://api.massive.com"
 MIN_INTERVAL_SEC = 12.1  # 5 calls/min with a little slack
 MAX_TICKER_PAGES = 20  # safety cap so a bad next_url cannot loop for hours
 UNPUBLISHED_STATUSES = {403, 404}
-_APIKEY_RE = re.compile(r"(apiKey=)[^&\s]+", re.IGNORECASE)
-
-
-def redact_secrets(text: str) -> str:
-    """Strip API keys from URLs/messages so they never hit the UI or logs."""
-    return _APIKEY_RE.sub(r"\1REDACTED", text)
 
 
 @dataclass(frozen=True)
@@ -136,11 +131,7 @@ class MassiveClient:
         try:
             response.raise_for_status()
         except httpx.HTTPStatusError as exc:
-            raise httpx.HTTPStatusError(
-                redact_secrets(str(exc)),
-                request=exc.request,
-                response=exc.response,
-            ) from None
+            raise_redacted(exc)
         data = response.json()
         if not isinstance(data, dict):
             return {}

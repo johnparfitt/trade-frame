@@ -18,7 +18,8 @@ from app.config import get_settings
 from app.db.models import BreadthDay, DailyBar, UniverseTicker
 from app.db.session import SessionLocal
 from app.services.jobs import JobRunner
-from app.services.massive import GroupedBar, MassiveClient, MassiveClientProtocol, redact_secrets
+from app.services.http_util import redact_secrets
+from app.services.massive import GroupedBar, MassiveClient, MassiveClientProtocol
 
 logger = logging.getLogger(__name__)
 
