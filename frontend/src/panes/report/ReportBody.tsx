@@ -8,11 +8,7 @@ export default function ReportBody({ analysis }: { analysis: string }) {
   const sections = parseAnalysis(analysis);
 
   if (sections.length === 0) {
-    return (
-      <p className="whitespace-pre-wrap text-sm leading-relaxed text-slate-200">
-        {analysis}
-      </p>
-    );
+    return <p className="whitespace-pre-wrap text-sm leading-relaxed text-slate-200">{analysis}</p>;
   }
 
   return (

@@ -182,7 +182,10 @@ function AnalystCell({ row }: { row: WatchlistRow }) {
         onClick={toggle}
       >
         {unseen ? (
-          <span className="inline-block h-2 w-2 animate-pulse rounded-full bg-sky-400" aria-hidden />
+          <span
+            className="inline-block h-2 w-2 animate-pulse rounded-full bg-sky-400"
+            aria-hidden
+          />
         ) : null}
         {fmtAnalyst(row.analyst_net)}
       </button>
@@ -206,7 +209,11 @@ function AnalystCell({ row }: { row: WatchlistRow }) {
                 <ul className="space-y-1">
                   {actions.map((action, index) => (
                     <li key={`${action.action}-${action.name}-${action.date}-${index}`}>
-                      <span className={action.action === "downgraded" ? "text-rose-400" : "text-emerald-400"}>
+                      <span
+                        className={
+                          action.action === "downgraded" ? "text-rose-400" : "text-emerald-400"
+                        }
+                      >
                         {action.action === "downgraded" ? "Downgrade" : "Upgrade"}
                       </span>
                       <span className="text-slate-200"> {action.name}</span>
@@ -461,7 +468,9 @@ function SecFilingsMenu({
                   <p className="mt-1 whitespace-pre-wrap text-slate-200">{combined.text}</p>
                 </>
               ) : (
-                <div className="mb-1 font-semibold text-slate-200">Significant filings, 30 days</div>
+                <div className="mb-1 font-semibold text-slate-200">
+                  Significant filings, 30 days
+                </div>
               )}
               {shown.length > 0 && (
                 <>

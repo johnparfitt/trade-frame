@@ -13,9 +13,7 @@ export default function App() {
               key={pane.path}
               to={pane.path}
               className={({ isActive }) =>
-                isActive
-                  ? "font-medium text-slate-100"
-                  : "text-slate-400 hover:text-slate-200"
+                isActive ? "font-medium text-slate-100" : "text-slate-400 hover:text-slate-200"
               }
             >
               {pane.label}

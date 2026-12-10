@@ -56,7 +56,9 @@ export default function BreadthTable({
                 onClick={() => onSort(col.key)}
                 className="cursor-pointer select-none px-3 py-2 font-medium hover:text-slate-200"
               >
-                <span className={`flex items-center ${col.key === "session_date" ? "justify-start" : "justify-end"}`}>
+                <span
+                  className={`flex items-center ${col.key === "session_date" ? "justify-start" : "justify-end"}`}
+                >
                   <span className="truncate">{col.label}</span>
                   <SortIcon state={sortKey === col.key ? sortDir : "none"} />
                 </span>

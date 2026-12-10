@@ -38,8 +38,9 @@ export default function WatchlistPane() {
       await queryClient.cancelQueries({ queryKey: ["watchlist"] });
       const previous = queryClient.getQueryData<WatchlistRow[]>(["watchlist"]);
       const upper = symbol.trim().toUpperCase();
-      queryClient.setQueryData<WatchlistRow[]>(["watchlist"], (old) =>
-        old?.filter((r) => r.symbol !== upper) ?? [],
+      queryClient.setQueryData<WatchlistRow[]>(
+        ["watchlist"],
+        (old) => old?.filter((r) => r.symbol !== upper) ?? [],
       );
       return { previous };
     },

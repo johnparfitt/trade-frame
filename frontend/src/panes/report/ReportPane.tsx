@@ -46,8 +46,7 @@ export default function ReportPane() {
   const running = statusQuery.data?.state === "running" || generateMutation.isPending;
   const status = statusQuery.data;
   const reports = reportsQuery.data ?? [];
-  const selected =
-    reports.find((report) => report.session_date === selectedDate) ?? reports[0];
+  const selected = reports.find((report) => report.session_date === selectedDate) ?? reports[0];
   const missingKey = status && (!status.has_uw_key || !status.has_llm_key);
 
   return (
@@ -77,8 +76,7 @@ export default function ReportPane() {
       )}
       {missingKey && (
         <p className="mb-3 text-sm text-amber-400">
-          Set{" "}
-          <code className="text-amber-200">TF_UW_API_KEY</code> and{" "}
+          Set <code className="text-amber-200">TF_UW_API_KEY</code> and{" "}
           <code className="text-amber-200">TF_ANTHROPIC_API_KEY</code> in{" "}
           <code className="text-amber-200">backend/.env</code> to generate the daily report.
         </p>

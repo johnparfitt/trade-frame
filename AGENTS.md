@@ -172,6 +172,13 @@ Before considering a change finished:
 - Backend tests pass. If you changed watchlist API behavior, add/update a test
   in `backend/tests/test_watchlist_api.py`. If you touched the metric-sync
   contract above, add/update a test there as well.
+- Backend lint/format is clean if you touched Python. From `backend/`:
+  `./.venv/bin/ruff check .` and `./.venv/bin/ruff format --check .` (config in
+  `backend/ruff.toml`; `ruff check . --fix` and `ruff format .` fix in place).
+- Frontend lint/format is clean if you touched the frontend. From `frontend/`:
+  `npm run lint` and `npm run format:check` (ESLint flat config in
+  `eslint.config.js`, Prettier in `.prettierrc.json`; `npm run lint:fix` and
+  `npm run format` fix in place). ESLint owns correctness, Prettier owns style.
 - If you changed Watchlist layout or behavior, verify it in the browser
   (add/remove a symbol, sort, toggle a column). Backend tests do not
   cover the UI.
