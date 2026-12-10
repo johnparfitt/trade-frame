@@ -12,6 +12,9 @@ export interface SecFiling {
 export interface SecBrief {
   text: string;
   generated_at: string;
+  related: boolean;
+  score: number | null;
+  direction: string | null;
 }
 
 export interface SecReview {
@@ -27,6 +30,12 @@ export interface SecScoreApplied {
   direction: string;
   reason: string;
   will_show: boolean;
+}
+
+export interface AnalystAction {
+  action: string;
+  name: string;
+  date: string;
 }
 
 export interface WatchlistRow {
@@ -47,6 +56,7 @@ export interface WatchlistRow {
   gamma_magnet: number | null;
   analyst_net: number | null;
   analyst_upgrades: string[];
+  analyst_actions: AnalystAction[];
   sec_filing_url: string | null;
   sec_filing_form: string | null;
   sec_filing_date: string | null;
@@ -54,6 +64,7 @@ export interface WatchlistRow {
   sec_significance_note: string | null;
   sec_significance_direction: string | null;
   sec_filings: SecFiling[];
+  sec_combined_text: string | null;
   added_at: string;
   error: string | null;
 }

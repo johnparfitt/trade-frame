@@ -10,12 +10,19 @@ real filing is never hidden behind a junk one filed moments later; if nothing
 clears the bar, the column is blank. The cell still leads with the newest
 qualifier.
 
+Form 4 and Form 144 skip this scorer. ``app.services.ownership`` reads their
+XML and ``evaluate`` merges the keepers (a purchase or a discretionary sale)
+into the same newest-first list.
+
 Scoring is cached per accession: in memory, and LLM scores also in SQLite so a
 restart doesn't pay for them again. Steady state is about one LLM call per
 genuinely new filing in the window. A confirmed second read
 (``apply_review``) replaces that stored score. A combined read of two or more
 qualifiers is separate (``cluster_brief``) and runs only when asked, as does
-the second read itself (``review_filing``). Everything in ``evaluate`` is
+the second read itself (``review_filing``). When that read says the filings
+bear on each other, the next snapshot shows its score instead of the newest
+filing, with no further model call. A new significant filing changes the set
+and the cell falls back. Everything in ``evaluate`` is
 resilient: a missing key, disabled scoring, an outage, or an unparseable
 response falls back to a deterministic form/item heuristic, and ``evaluate``
 never raises.
@@ -27,7 +34,7 @@ import hashlib
 import json
 import logging
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime, timezone
 from typing import Any, Callable, Sequence
 
@@ -37,7 +44,7 @@ from sqlalchemy.orm import Session
 from app.config import BACKEND_DIR, get_settings
 from app.db.models import SecFilingBrief, SecSignificanceScore
 from app.db.session import SessionLocal
-from app.services import edgar, llm
+from app.services import edgar, llm, ownership
 from app.services.edgar import FilingRef
 from app.services.lru import BoundedLRU
 
@@ -111,6 +118,7 @@ class SigResult:
     form: str | None = None
     date: str | None = None
     filings: tuple[SecFiling, ...] = ()
+    combined_text: str | None = None  # set when a related brief replaces the headline
 
 
 class InsufficientFilings(Exception):
@@ -133,6 +141,9 @@ class ReviewUnavailable(Exception):
 class Brief:
     text: str
     generated_at: datetime
+    related: bool = False
+    score: int | None = None
+    direction: str | None = None
 
 
 @dataclass(frozen=True)
@@ -168,6 +179,7 @@ _session_factory: Callable[[], Session] = SessionLocal
 def clear_cache() -> None:
     """Test helper: drop the in-memory per-accession score cache."""
     _cache.clear()
+    ownership.clear_cache()
 
 
 def set_session_factory(factory: Callable[[], Session]) -> None:
@@ -426,7 +438,90 @@ def lookup(symbol: str) -> SigResult:
     retries.
     """
     filings = edgar.get_filings(symbol)
-    return evaluate(symbol, filings.candidates)
+    return evaluate(symbol, filings.candidates, ownership_filings=filings.ownership)
+
+
+def _merge_newest(left: Sequence[_Hit], right: Sequence[_Hit]) -> tuple[_Hit, ...]:
+    """Merge two newest-first lists. Equal dates keep ``left`` ahead of ``right``."""
+    merged: list[_Hit] = []
+    i = 0
+    j = 0
+    while i < len(left) and j < len(right):
+        if left[i].ref.date >= right[j].ref.date:
+            merged.append(left[i])
+            i += 1
+        else:
+            merged.append(right[j])
+            j += 1
+    merged.extend(left[i:])
+    merged.extend(right[j:])
+    return tuple(merged)
+
+
+def _ownership_hit(cand: FilingRef, result: ownership.Classification) -> _Hit:
+    return _Hit(
+        ref=cand,
+        score=ownership.SCORE,
+        direction=result.direction,
+        reason=result.reason,
+    )
+
+
+def _collect_ownership(
+    candidates: Sequence[FilingRef],
+    *,
+    session: Any = None,
+) -> tuple[_Hit, ...]:
+    """Classify Form 4 / 144 filings. Never raises and never calls the LLM.
+
+    A definite non-match is remembered by accession. A transient document
+    failure is not, so the next snapshot retries that filing.
+    """
+    if not candidates:
+        return ()
+    settings = get_settings()
+    today = date.today()
+    owned: httpx.Client | None = None
+    active = session
+    hits: list[_Hit] = []
+    try:
+        for cand in candidates:
+            try:
+                age = (today - date.fromisoformat(cand.date)).days
+            except (TypeError, ValueError):
+                continue
+            if age > settings.sec_significance_recent_days:
+                break
+
+            try:
+                known, cached = ownership.recall(cand.accession)
+                if known:
+                    if cached is not None:
+                        hits.append(_ownership_hit(cand, cached))
+                    continue
+
+                if not cand.doc_url:
+                    ownership.remember(cand.accession, None)
+                    continue
+                if active is None and owned is None:
+                    owned = httpx.Client(timeout=30.0)
+                    active = owned
+
+                doc = edgar.fetch_document_xml(cand.doc_url, session=active)
+                if doc.failure == edgar.TRANSIENT:
+                    continue
+                result = ownership.classify(cand.form, doc.text) if doc.text else None
+                ownership.remember(cand.accession, result)
+                if result is not None:
+                    hits.append(_ownership_hit(cand, result))
+            except Exception as exc:
+                # Don't cache a crash: the next snapshot retries this filing,
+                # and one bad document must not blank the rest of the column.
+                logger.warning("SEC ownership classification failed for %s: %s", cand.accession, exc)
+        return tuple(hits)
+    finally:
+        if owned is not None:
+            owned.close()
 
 
 def evaluate(
@@ -435,17 +530,24 @@ def evaluate(
     *,
     session: Any = None,
     llm_client: Any = None,
+    ownership_filings: Sequence[FilingRef] = (),
 ) -> SigResult:
-    """Surface every in-window filing scoring above the threshold, else blank.
+    """Surface every in-window qualifier, else blank.
 
-    The top-level fields are the newest qualifier. ``filings`` is newest-first
-    and omits scores at or below ``sec_significance_min``.
+    Significant filings must score above ``sec_significance_min``. Form 4 and
+    Form 144 are classified separately and kept when they are a purchase or a
+    discretionary sale, even if their fixed score is at or below that minimum.
+    The top-level fields are the newest qualifier. ``filings`` is newest-first.
     """
-    hits = _collect(candidates, session=session, llm_client=llm_client)
+    significant = _collect(candidates, session=session, llm_client=llm_client)
+    hits = _merge_newest(
+        significant,
+        _collect_ownership(ownership_filings, session=session),
+    )
     if not hits:
         return EMPTY
     newest = hits[0]
-    return SigResult(
+    result = SigResult(
         score=newest.score,
         note=_build_note(newest.score, newest.direction, newest.ref, newest.reason),
         direction=newest.direction,
@@ -454,6 +556,7 @@ def evaluate(
         date=newest.ref.date,
         filings=tuple(_to_filing(hit) for hit in hits),
     )
+    return _overlay_combined(result, significant)
 
 
 def _load_cluster_prompt() -> str:
@@ -477,19 +580,93 @@ def _load_brief(key: str) -> Brief | None:
             row = db.get(SecFilingBrief, key)
             if row is None:
                 return None
-            return Brief(text=row.text, generated_at=row.generated_at)
+            return Brief(
+                text=row.text,
+                generated_at=row.generated_at,
+                related=bool(row.related),
+                score=row.score,
+                direction=row.direction,
+            )
     except Exception as exc:
         logger.warning("SEC cluster brief: stored lookup failed: %s", exc)
         return None
 
 
-def _save_brief(key: str, text: str, generated_at: datetime) -> None:
+def _save_brief(key: str, brief: Brief) -> None:
     try:
         with _session_factory() as db:
-            db.merge(SecFilingBrief(filings_key=key, text=text, generated_at=generated_at))
+            db.merge(
+                SecFilingBrief(
+                    filings_key=key,
+                    text=brief.text,
+                    generated_at=brief.generated_at,
+                    related=brief.related,
+                    score=brief.score,
+                    direction=brief.direction,
+                )
+            )
             db.commit()
     except Exception as exc:
         logger.warning("SEC cluster brief: storing failed: %s", exc)
+
+
+def _combined_note(score: int, direction: str, text: str) -> str:
+    return "\n".join(
+        [
+            f"Significance {score}/100 ({direction})",
+            "Combined read",
+            text,
+        ]
+    )
+
+
+def _overlay_combined(result: SigResult, significant: Sequence[_Hit]) -> SigResult:
+    """Use a stored related brief for this exact set. Does not call the model."""
+    if len(significant) < 2:
+        return result
+    key = _brief_key(hit.ref.accession for hit in significant)
+    if key is None:
+        return result
+    brief = _load_brief(key)
+    if brief is None or not brief.related or brief.score is None or not brief.direction:
+        return result
+    return replace(
+        result,
+        score=brief.score,
+        direction=brief.direction,
+        note=_combined_note(brief.score, brief.direction, brief.text),
+        combined_text=brief.text,
+    )
+
+
+def _parse_brief(text: str) -> tuple[bool, int | None, str | None, str] | None:
+    """Extract ``{related, score, direction, text}`` from model output, or None."""
+    cleaned = _FENCE_RE.sub("", text).strip()
+    match = _OBJ_RE.search(cleaned)
+    if match is None:
+        return None
+    try:
+        obj = json.loads(match.group(0))
+    except (ValueError, TypeError):
+        return None
+    if not isinstance(obj, dict) or "related" not in obj:
+        return None
+    related_raw = obj.get("related")
+    if isinstance(related_raw, bool):
+        related = related_raw
+    elif isinstance(related_raw, str) and related_raw.strip().lower() in ("true", "false"):
+        related = related_raw.strip().lower() == "true"
+    else:
+        return None
+    body = str(obj.get("text") or "").strip()[:2000]
+    if not body:
+        return None
+    if not related:
+        return False, None, None, body
+    direction = str(obj.get("direction") or "").strip().lower()
+    if "score" not in obj or direction not in ("bullish", "bearish", "neutral"):
+        return None
+    return True, _clamp_score(obj.get("score")), direction, body
 
 
 def _build_cluster_prompt(hits: Sequence[_Hit], *, session: Any) -> str:
@@ -522,12 +699,14 @@ def cluster_brief(
     session: Any = None,
     llm_client: Any = None,
 ) -> Brief:
-    """Combined read of the current in-window qualifiers. Not used by snapshots.
+    """Combined read of the current in-window qualifiers.
 
     Raises ``InsufficientFilings`` when fewer than two filings clear the bar.
-    Raises ``BriefUnavailable`` when the LLM call fails; that path does not
-    write a row. A stored brief for the same accessions and prompt is returned
-    without another model call.
+    Raises ``BriefUnavailable`` when the LLM call fails or the reply cannot be
+    read; that path does not write a row. A stored brief for the same
+    accessions and prompt is returned without another model call. Snapshots
+    do not call the model: they only apply a stored brief whose filings bear
+    on each other.
     """
     info = edgar.get_filings(symbol)
     hits = _collect(info.candidates, session=session, llm_client=llm_client)
@@ -548,16 +727,30 @@ def cluster_brief(
     try:
         prompt = _build_cluster_prompt(hits, session=active)
         try:
-            text = llm.run(prompt, client=llm_client).strip()
+            raw = llm.run(prompt, client=llm_client).strip()
         except Exception as exc:
             logger.warning("SEC cluster brief failed for %s: %s", symbol, exc)
             raise BriefUnavailable(str(exc)) from exc
-        if not text:
-            raise BriefUnavailable("empty analysis")
+        parsed = _parse_brief(raw)
+        if parsed is None:
+            logger.warning("SEC cluster brief: unparseable LLM output for %s", symbol)
+            raise BriefUnavailable("unparseable analysis")
+        related, score, direction, text = parsed
         generated_at = datetime.now(timezone.utc)
+        brief = Brief(
+            text=text,
+            generated_at=generated_at,
+            related=related,
+            score=score,
+            direction=direction,
+        )
         if key is not None:
-            _save_brief(key, text, generated_at)
-        return Brief(text=text, generated_at=generated_at)
+            _save_brief(key, brief)
+        if related:
+            from app.services import market_data
+
+            market_data.drop_snapshot(symbol)
+        return brief
     finally:
         if owned is not None:
             owned.close()

@@ -55,6 +55,11 @@ def test_net_counts_each_upgrade_and_downgrade():
         "NVDA|dan ives|2026-11-01T12:00:00Z",
         "NVDA|dan ives|2026-10-15T12:00:00Z",
     )
+    assert score.actions == (
+        analysts.AnalystAction("upgraded", "Dan Ives", "2026-11-01"),
+        analysts.AnalystAction("upgraded", "Dan Ives", "2026-10-15"),
+        analysts.AnalystAction("downgraded", "Adam Jonas", "2026-10-02"),
+    )
 
 
 def test_ignores_other_actions_and_off_list_names():

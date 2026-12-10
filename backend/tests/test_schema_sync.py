@@ -15,6 +15,7 @@ import dataclasses
 from datetime import datetime, timezone
 
 from app.schemas import WatchlistRow
+from app.services.analysts import AnalystAction
 from app.services.market_data import SymbolSnapshot
 from app.services.sec_significance import SecFiling
 from app.services.watchlist import build_row
@@ -57,6 +58,11 @@ def _fully_populated_snapshot() -> SymbolSnapshot:
     for f in dataclasses.fields(SymbolSnapshot):
         if f.name == "analyst_upgrades":
             values[f.name] = ("NVDA|dan ives|2026-11-01T12:00:00Z",)
+            continue
+        if f.name == "analyst_actions":
+            values[f.name] = (
+                AnalystAction(action="upgraded", name="Dan Ives", date="2026-11-01"),
+            )
             continue
         if f.name == "sec_filings":
             values[f.name] = (
@@ -104,6 +110,9 @@ def test_build_row_carries_every_snapshot_value_through_unchanged():
         want = getattr(snap, f.name)
         if f.name == "analyst_upgrades":
             assert list(got) == list(want)
+            continue
+        if f.name == "analyst_actions":
+            assert [item.model_dump() for item in got] == [dataclasses.asdict(item) for item in want]
             continue
         if f.name == "sec_filings":
             assert [item.model_dump() for item in got] == [dataclasses.asdict(item) for item in want]

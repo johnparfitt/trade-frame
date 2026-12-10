@@ -130,11 +130,21 @@ _ALLOW = frozenset(_norm_name(name) for name in ANALYST_NAMES)
 
 
 @dataclass(frozen=True)
+class AnalystAction:
+    """One counted upgrade or downgrade. Newest events are listed first."""
+
+    action: str  # "upgraded" | "downgraded"
+    name: str
+    date: str  # YYYY-MM-DD
+
+
+@dataclass(frozen=True)
 class AnalystScore:
     """Net upgrades for one symbol. ``net`` is None when the lookup failed."""
 
     net: int | None = None
     upgrades: tuple[str, ...] = ()
+    actions: tuple[AnalystAction, ...] = ()
 
 
 EMPTY_SCORE = AnalystScore()
@@ -194,6 +204,7 @@ def score_ratings(symbol: str, rows: list, *, today: date) -> AnalystScore:
     upgrades = 0
     downgrades = 0
     upgrade_ids: list[str] = []
+    events: list[tuple[datetime, AnalystAction]] = []
     for row in rows:
         if not isinstance(row, dict):
             continue
@@ -207,12 +218,28 @@ def score_ratings(symbol: str, rows: list, *, today: date) -> AnalystScore:
         parsed = _parse_ts(raw_ts)
         if parsed is None or parsed < cutoff:
             continue
+        seen_id = f"{symbol}|{_norm_name(name)}|{str(raw_ts).strip()}"
         if action == _UPGRADE:
             upgrades += 1
-            upgrade_ids.append(f"{symbol}|{_norm_name(name)}|{str(raw_ts).strip()}")
+            upgrade_ids.append(seen_id)
         else:
             downgrades += 1
-    return AnalystScore(net=upgrades - downgrades, upgrades=tuple(upgrade_ids))
+        events.append(
+            (
+                parsed,
+                AnalystAction(
+                    action=action,
+                    name=" ".join(name.translate(_APOSTROPHES).split()),
+                    date=parsed.date().isoformat(),
+                ),
+            )
+        )
+    events.sort(key=lambda item: item[0], reverse=True)
+    return AnalystScore(
+        net=upgrades - downgrades,
+        upgrades=tuple(upgrade_ids),
+        actions=tuple(event for _, event in events),
+    )
 
 
 def get_score(

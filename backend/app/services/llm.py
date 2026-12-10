@@ -17,6 +17,8 @@ from app.config import BACKEND_DIR, get_settings
 # prompts/ lives at the repo root, one level above backend/.
 PROMPT_PATH = BACKEND_DIR.parent / "prompts" / "unusual-whales" / "daily-report.md"
 MAX_TOKENS = 2000
+# Haiku 5.5 thinks unless the request turns it off, and those tokens are billed.
+HAIKU_MODEL = "claude-haiku-5-5"
 # The SDK default is a 600s read timeout with 2 retries, so one stalled response
 # could hold a watchlist refresh for ~30 minutes.
 REQUEST_TIMEOUT_SECONDS = 120.0
@@ -51,11 +53,14 @@ class AnthropicClient:
         )
 
     def analyze(self, prompt: str, model: str) -> str:
-        message = self._client.messages.create(
-            model=model,
-            max_tokens=MAX_TOKENS,
-            messages=[{"role": "user", "content": prompt}],
-        )
+        kwargs: dict[str, Any] = {
+            "model": model,
+            "max_tokens": MAX_TOKENS,
+            "messages": [{"role": "user", "content": prompt}],
+        }
+        if model == HAIKU_MODEL:
+            kwargs["thinking"] = {"type": "disabled"}
+        message = self._client.messages.create(**kwargs)
         parts = [
             block.text
             for block in message.content

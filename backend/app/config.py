@@ -65,7 +65,7 @@ class Settings(BaseSettings):
     uw_api_key: str | None = None
     anthropic_api_key: str | None = None
     # LLM model behind a single config knob so the provider/model is swappable.
-    llm_model: str = "claude-sonnet-4-5"
+    llm_model: str = "claude-haiku-5-5"
 
     # CORS: the Vite dev server origin(s)
     cors_origins: list[str] = [

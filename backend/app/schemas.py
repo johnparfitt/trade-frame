@@ -15,6 +15,14 @@ class SymbolInput(BaseModel):
         return v
 
 
+class AnalystAction(BaseModel):
+    """One counted upgrade or downgrade in the 60-day window."""
+
+    action: str
+    name: str
+    date: str
+
+
 class SecFiling(BaseModel):
     """One significant SEC filing inside the recency window."""
 
@@ -31,6 +39,9 @@ class SecBrief(BaseModel):
 
     text: str
     generated_at: datetime
+    related: bool = False
+    score: int | None = None
+    direction: str | None = None
 
 
 class SecReviewRequest(BaseModel):
@@ -112,6 +123,7 @@ class WatchlistRow(BaseModel):
     gamma_magnet: float | None = None  # strike with the largest-magnitude net gamma
     analyst_net: int | None = None  # upgrades minus downgrades, last 60 days
     analyst_upgrades: list[str] = Field(default_factory=list)  # ids of those upgrades
+    analyst_actions: list[AnalystAction] = Field(default_factory=list)  # newest first
     sec_filing_url: str | None = None  # link to the surfaced (significant) SEC filing
     sec_filing_form: str | None = None  # that filing's form type (e.g. "8-K")
     sec_filing_date: str | None = None  # that filing's ISO date
@@ -119,5 +131,6 @@ class WatchlistRow(BaseModel):
     sec_significance_note: str | None = None  # why it is significant (hover)
     sec_significance_direction: str | None = None  # bullish | bearish | neutral
     sec_filings: list[SecFiling] = Field(default_factory=list)  # in-window qualifiers, newest first
+    sec_combined_text: str | None = None  # set when a related combined read is the cell score
     added_at: datetime
     error: str | None = None  # populated if the symbol could not be resolved

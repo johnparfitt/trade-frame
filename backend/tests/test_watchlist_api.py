@@ -243,27 +243,46 @@ def test_sec_brief_persists_and_second_call_skips_llm(client, monkeypatch, signi
     def run(prompt: str, *, model=None, client=None) -> str:  # noqa: ARG001
         calls.append(prompt)
         if "Filing 1" in prompt:
-            return "Shelf last week, takedown today."
+            return (
+                '{"related": true, "score": 74, "direction": "bearish",'
+                ' "text": "The takedown changes the shelf."}'
+            )
         if "http://d1" in prompt:
             return '{"score": 85, "direction": "bearish", "reason": "takedown"}'
         return '{"score": 80, "direction": "bearish", "reason": "shelf"}'
 
-    _patch_filings(
-        monkeypatch,
-        _filing_info(("acc-a", 1, "http://d1"), ("acc-b", 8, "http://d2")),
-        run,
-    )
+    info = _filing_info(("acc-a", 1, "http://d1"), ("acc-b", 8, "http://d2"))
+    _patch_filings(monkeypatch, info, run)
 
     first = client.post("/api/watchlist/META/sec-brief")
     assert first.status_code == 200
-    assert first.json()["text"] == "Shelf last week, takedown today."
+    body = first.json()
+    assert body["related"] is True
+    assert body["score"] == 74
+    assert body["direction"] == "bearish"
+    assert body["text"] == "The takedown changes the shelf."
     assert len(calls) == 3  # two scores, then the combined read
-    assert len(_brief_rows(significance_store)) == 1
+    stored = _brief_rows(significance_store)
+    assert len(stored) == 1
+    assert stored[0].related is True
+    assert stored[0].score == 74
 
     second = client.post("/api/watchlist/META/sec-brief")
     assert second.status_code == 200
-    assert second.json()["text"] == first.json()["text"]
+    assert second.json()["text"] == body["text"]
+    assert second.json()["score"] == 74
     assert len(calls) == 3
+
+    overlaid = sec_significance.evaluate("META", info.candidates)
+    assert overlaid.score == 74
+    assert overlaid.direction == "bearish"
+    assert overlaid.combined_text == "The takedown changes the shelf."
+    assert len(calls) == 3
+
+    later = _filing_info(("acc-a", 1, "http://d1"), ("acc-b", 8, "http://d2"), ("acc-c", 2, "http://d3"))
+    fallen_back = sec_significance.evaluate("META", later.candidates)
+    assert fallen_back.combined_text is None
+    assert fallen_back.score == 85
 
 
 def test_sec_brief_one_qualifier_is_404(client, monkeypatch, significance_store):
@@ -281,6 +300,47 @@ def test_sec_brief_failure_is_not_stored(client, monkeypatch, significance_store
     def run(prompt: str, *, model=None, client=None) -> str:  # noqa: ARG001
         if "Filing 1" in prompt:
             raise llm.LLMError("down")
+        return '{"score": 80, "direction": "bearish", "reason": "offering"}'
+
+    _patch_filings(
+        monkeypatch,
+        _filing_info(("acc-x", 1, "http://x"), ("acc-y", 6, "http://y")),
+        run,
+    )
+
+    res = client.post("/api/watchlist/META/sec-brief")
+    assert res.status_code == 503
+    assert _brief_rows(significance_store) == []
+
+
+def test_sec_brief_unrelated_does_not_change_the_cell(client, monkeypatch, significance_store):
+    def run(prompt: str, *, model=None, client=None) -> str:  # noqa: ARG001
+        if "Filing 1" in prompt:
+            return '{"related": false, "score": null, "direction": null, "text": "Separate events."}'
+        if "http://d1" in prompt:
+            return '{"score": 85, "direction": "bearish", "reason": "takedown"}'
+        return '{"score": 80, "direction": "bearish", "reason": "shelf"}'
+
+    info = _filing_info(("acc-a", 1, "http://d1"), ("acc-b", 8, "http://d2"))
+    _patch_filings(monkeypatch, info, run)
+
+    res = client.post("/api/watchlist/META/sec-brief")
+    assert res.status_code == 200
+    assert res.json()["related"] is False
+    assert res.json()["score"] is None
+    stored = _brief_rows(significance_store)
+    assert stored[0].related is False
+    assert stored[0].score is None
+
+    result = sec_significance.evaluate("META", info.candidates)
+    assert result.combined_text is None
+    assert result.score == 85
+
+
+def test_sec_brief_unparseable_is_not_stored(client, monkeypatch, significance_store):
+    def run(prompt: str, *, model=None, client=None) -> str:  # noqa: ARG001
+        if "Filing 1" in prompt:
+            return "They are related, score 90."
         return '{"score": 80, "direction": "bearish", "reason": "offering"}'
 
     _patch_filings(

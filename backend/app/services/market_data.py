@@ -21,6 +21,7 @@ import yfinance as yf
 
 from app.config import get_settings
 from app.services import analysts, gex, sec_significance
+from app.services.analysts import AnalystAction
 from app.services.sec_significance import SecFiling
 
 settings = get_settings()
@@ -57,6 +58,7 @@ class SymbolSnapshot:
     gamma_magnet: float | None = None  # strike with the largest-magnitude net gamma (UW)
     analyst_net: int | None = None  # upgrades minus downgrades, last 60 days (UW)
     analyst_upgrades: tuple[str, ...] = ()  # ids of those upgrades (unseen-dot)
+    analyst_actions: tuple[AnalystAction, ...] = ()  # newest first
     sec_filing_url: str | None = None  # link to the surfaced (significant) SEC filing
     sec_filing_form: str | None = None  # that filing's form type (e.g. "8-K")
     sec_filing_date: str | None = None  # that filing's ISO date
@@ -64,6 +66,7 @@ class SymbolSnapshot:
     sec_significance_note: str | None = None  # why it is significant (hover)
     sec_significance_direction: str | None = None  # bullish | bearish | neutral
     sec_filings: tuple[SecFiling, ...] = ()  # every in-window qualifier, newest first
+    sec_combined_text: str | None = None  # set when a related combined read is the cell score
     error: str | None = None
 
 
@@ -337,6 +340,7 @@ def get_snapshot(symbol: str) -> SymbolSnapshot:
             analyst = analysts.get_score(symbol)
             snapshot.analyst_net = analyst.net
             snapshot.analyst_upgrades = analyst.upgrades
+            snapshot.analyst_actions = analyst.actions
             sig = sec_significance.lookup(symbol)
             snapshot.sec_filing_url = sig.url
             snapshot.sec_filing_form = sig.form
@@ -345,6 +349,7 @@ def get_snapshot(symbol: str) -> SymbolSnapshot:
             snapshot.sec_significance_note = sig.note
             snapshot.sec_significance_direction = sig.direction
             snapshot.sec_filings = sig.filings
+            snapshot.sec_combined_text = sig.combined_text
     except Exception as exc:  # pragma: no cover - defensive
         snapshot.error = f"Lookup failed: {exc}"
 

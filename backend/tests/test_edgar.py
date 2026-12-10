@@ -93,6 +93,12 @@ def test_is_significant_includes_new_forms_and_form_d():
     assert edgar._is_significant("DEF 14A") is True  # still significant, via the set
     assert edgar._is_significant("DEFA14A") is False
     assert edgar._is_significant("4") is False
+    assert edgar._is_ownership("4") is True
+    assert edgar._is_ownership("4/A") is True
+    assert edgar._is_ownership("144") is True
+    assert edgar._is_ownership("144/A") is True
+    assert edgar._is_ownership("3") is False
+    assert edgar._is_ownership("8-K") is False
 
 
 def test_parse_recent_filings_carries_primary_doc_and_items():
@@ -147,8 +153,8 @@ def test_get_filings_builds_candidates(monkeypatch):
     assert info.ok is True and info.found is True
     assert info.cik == 320193
 
-    # Candidates: in-window only, newest-first, Form 4 skipped. Day 60+ is outside
-    # the 30-day window and must not take a slot.
+    # Candidates: in-window only, newest-first, Form 4 not in this list. Day 60+
+    # is outside the 30-day window and must not take a slot.
     assert [c.accession for c in info.candidates] == [
         "0001193125-25-000001",
         "0001193125-25-000007",
@@ -160,6 +166,80 @@ def test_get_filings_builds_candidates(monkeypatch):
     assert info.candidates[0].doc_url.endswith("000119312525000001/a.htm")
     assert info.candidates[0].url.endswith("0001193125-25-000001-index.htm")
     assert all(edgar._is_significant(c.form) for c in info.candidates)
+    # The same Form 4 is collected on the ownership list instead.
+    assert [c.accession for c in info.ownership] == ["noise"]
+    assert info.ownership[0].form == "4"
+
+
+def test_ownership_forms_do_not_crowd_out_significant_filings(monkeypatch):
+    monkeypatch.setattr(
+        edgar,
+        "get_settings",
+        lambda: type(
+            "S",
+            (),
+            {"sec_cache_ttl": 21600, "sec_user_agent": "test", "sec_significance_recent_days": 30},
+        )(),
+    )
+    today = date.today()
+    rows = [_row("4", today - timedelta(days=i), f"f4-{i}") for i in range(15)]
+    rows.append(_row("8-K", today - timedelta(days=2), "eightk", primary_doc="a.htm"))
+    info = edgar.get_filings(
+        "TEST",
+        session=_FakeSession(tickers=_tickers("TEST", 1), submissions=_submissions(rows)),
+    )
+
+    assert [c.accession for c in info.candidates] == ["eightk"]
+    assert [c.accession for c in info.ownership] == [f"f4-{i}" for i in range(15)]
+
+
+def test_ownership_list_caps_at_twenty_and_stops_at_the_window(monkeypatch):
+    monkeypatch.setattr(
+        edgar,
+        "get_settings",
+        lambda: type(
+            "S",
+            (),
+            {"sec_cache_ttl": 21600, "sec_user_agent": "test", "sec_significance_recent_days": 30},
+        )(),
+    )
+    today = date.today()
+    rows = [_row("4", today - timedelta(days=i), f"f4-{i:02d}") for i in range(21)]
+    rows.append(_row("144", today - timedelta(days=40), "old-144"))
+    info = edgar.get_filings(
+        "TEST",
+        session=_FakeSession(tickers=_tickers("TEST", 1), submissions=_submissions(rows)),
+    )
+
+    assert [c.accession for c in info.ownership] == [f"f4-{i:02d}" for i in range(20)]
+    assert "old-144" not in {c.accession for c in info.ownership}
+
+
+def test_ownership_list_includes_amendments_and_form_144(monkeypatch):
+    monkeypatch.setattr(
+        edgar,
+        "get_settings",
+        lambda: type(
+            "S",
+            (),
+            {"sec_cache_ttl": 21600, "sec_user_agent": "test", "sec_significance_recent_days": 30},
+        )(),
+    )
+    today = date.today()
+    rows = [
+        _row("144", today, "notice"),
+        _row("4/A", today - timedelta(days=1), "amend"),
+        _row("144/A", today - timedelta(days=2), "notice-a"),
+        _row("3", today, "form3"),
+    ]
+    info = edgar.get_filings(
+        "TEST",
+        session=_FakeSession(tickers=_tickers("TEST", 1), submissions=_submissions(rows)),
+    )
+
+    assert [c.form for c in info.ownership] == ["144", "4/A", "144/A"]
+    assert [c.accession for c in info.ownership] == ["notice", "amend", "notice-a"]
+    assert info.candidates == ()
 
 
 def test_candidates_keep_the_window_and_cap_at_twelve(monkeypatch):
@@ -234,6 +314,35 @@ def test_second_lookup_is_served_from_cache():
 
 
 _DOC_URL = "https://www.sec.gov/Archives/edgar/data/320193/000/x.htm"
+
+
+def test_fetch_document_xml_keeps_tags_and_is_separate_from_stripped_text():
+    xml = "<ownershipDocument><transactionCode>P</transactionCode></ownershipDocument>"
+    session = _FakeSession(documents={_DOC_URL: xml})
+
+    raw = edgar.fetch_document_xml(_DOC_URL, session=session)
+    text = edgar.fetch_document_text(_DOC_URL, session=session)
+
+    assert raw.failure is None
+    assert "<transactionCode>P</transactionCode>" in raw.text
+    assert "<" not in text.text
+    assert len(session.calls) == 2  # the stripped-text cache does not serve the XML
+
+    edgar.fetch_document_xml(_DOC_URL, session=session)
+    assert len(session.calls) == 2  # a second XML read is cached
+
+
+def test_fetch_document_xml_failures_are_not_cached():
+    session = _FakeSession(documents={_DOC_URL: _status_error(_DOC_URL, 503)})
+    assert edgar.fetch_document_xml(_DOC_URL, session=session).failure == edgar.TRANSIENT
+    edgar.fetch_document_xml(_DOC_URL, session=session)
+    assert len(session.calls) == 2
+
+
+def test_fetch_document_xml_without_url_is_permanent():
+    doc = edgar.fetch_document_xml("", session=_FakeSession())
+    assert doc.text == ""
+    assert doc.failure == edgar.PERMANENT
 
 
 def test_fetch_document_text_strips_html():

@@ -48,7 +48,13 @@ def sec_brief(symbol: str) -> SecBrief:
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Combined filing analysis is unavailable.",
         ) from None
-    return SecBrief(text=brief.text, generated_at=brief.generated_at)
+    return SecBrief(
+        text=brief.text,
+        generated_at=brief.generated_at,
+        related=brief.related,
+        score=brief.score,
+        direction=brief.direction,
+    )
 
 
 @router.post("/{symbol}/sec-review", response_model=SecReview)

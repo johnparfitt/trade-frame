@@ -6,16 +6,17 @@ It reads the free SEC EDGAR APIs (no key; EDGAR only asks for a descriptive
 - ticker -> CIK map: ``/files/company_tickers.json`` (one global map, cached).
 - recent filings: ``/submissions/CIK##########.json`` -> ``filings.recent``.
 
-From those it returns a capped, newest-first list of *significant* filing
-candidates. This module holds no scoring logic. Which of those candidates is
-actually surfaced in the UI is decided downstream by
-``app.services.sec_significance`` (it only surfaces filings scoring above a
-threshold).
+From those it returns two capped, newest-first lists. Significant-filing
+candidates (10-K/Q, 8-K, and the rest) are scored downstream by
+``app.services.sec_significance``. Ownership filings (Form 4 and Form 144)
+are a separate list so they cannot take those slots; ``app.services.ownership``
+decides which of them to surface. This module holds no scoring logic.
 
-This module can also fetch a filing's primary document text for the LLM
-significance scorer, keeping a small LRU of recent texts, and exposes the
-throttled JSON GET. All EDGAR requests pass through a small shared throttle
-to respect the 10 req/s cap.
+This module can also fetch a filing's primary document: stripped text for the
+LLM scorer, or raw XML for ownership filings (stripping tags would delete the
+transaction codes). It keeps a small LRU of each and exposes the throttled
+JSON GET. All EDGAR requests pass through a small shared throttle to respect
+the 10 req/s cap.
 
 Results are cached for ``TF_SEC_CACHE_TTL`` seconds (filings update at most
 daily). Lookups never raise: a missing CIK yields an empty ``FilingInfo``
@@ -47,7 +48,8 @@ COMPANY_TICKERS_URL = f"{SEC_BASE}/files/company_tickers.json"
 SUBMISSIONS_URL = f"{DATA_BASE}/submissions/CIK{{cik10}}.json"
 
 # Forms that count as "significant" for the SEC column.
-# Everything else (Form 4, 13F, SC 13D/G, ...) is noise for this feature.
+# Form 4 and Form 144 are collected separately (_OWNERSHIP_FORMS). Everything
+# else (13F, SC 13D/G, ...) is noise for this feature.
 # Form D (private placements) is handled separately in _is_significant so the
 # "D" prefix can't swallow DEF 14A / DEFA14A.
 _SIGNIFICANT_FORMS = {
@@ -65,10 +67,17 @@ _SIGNIFICANT_FORMS = {
 }
 _FORM_D_FORMS = {"D", "D/A"}
 
+# Insider filings. Classified from the raw XML downstream, not by the LLM.
+# Amendments are the same filing with a correction, so they stay in this list.
+_OWNERSHIP_FORMS = {"4", "4/A", "144", "144/A"}
+
 # How many newest in-window significant filings the significance scorer may
 # consider. Older forms are not counted, so a stale filing cannot crowd out
 # one from the last TF_SEC_SIGNIFICANCE_RECENT_DAYS days.
 _MAX_CANDIDATES = 12
+# Same window, separate cap. A busy insider tape must not consume the 12
+# significant slots, and one symbol must not fetch an unbounded number of Form 4s.
+_MAX_OWNERSHIP = 20
 # Default cap on stripped document text (cover page / 8-K item text / offering
 # summary live near the top; this keeps LLM token cost bounded).
 DOC_MAX_CHARS = 50_000
@@ -77,6 +86,10 @@ DOC_MAX_CHARS = 50_000
 # texts can be ~1M characters.
 _DOC_CACHE_MAX_ENTRIES = 32
 _doc_cache: BoundedLRU[str, tuple[str, int]] = BoundedLRU(_DOC_CACHE_MAX_ENTRIES)
+# Raw XML for ownership filings. Kept apart from the stripped-text cache so a
+# later text read cannot be served the tags, or the reverse.
+_XML_CACHE_MAX_ENTRIES = 32
+_xml_cache: BoundedLRU[str, str] = BoundedLRU(_XML_CACHE_MAX_ENTRIES)
 
 # Document-fetch failure kinds. Transient failures (network, timeout, 403 SEC
 # throttling or a bad User-Agent, 429, 5xx) may succeed on retry and must not
@@ -122,6 +135,7 @@ class FilingInfo:
     ok: bool = True
     found: bool = False
     candidates: tuple[FilingRef, ...] = field(default_factory=tuple)
+    ownership: tuple[FilingRef, ...] = field(default_factory=tuple)  # Form 4 / 144
     cik: int | None = None
 
 
@@ -169,6 +183,7 @@ def clear_cache() -> None:
     with _cache_lock:
         _cache.clear()
     _doc_cache.clear()
+    _xml_cache.clear()
     with _cik_lock:
         _cik_map = None
         _cik_expires_at = 0.0
@@ -262,6 +277,39 @@ def fetch_document_text(
     return DocText(text=text[:max_chars])
 
 
+def fetch_document_xml(url: str, *, session: _SessionProtocol) -> DocText:
+    """Fetch a filing document with its tags intact. Never raises.
+
+    Form 4 and Form 144 are XML. ``fetch_document_text`` deletes those tags,
+    and with them the transaction code and the 10b5-1 flag. Successful bodies
+    are cached. Failures are not, so a transient EDGAR error is retried.
+    """
+    if not url:
+        return DocText(failure=PERMANENT)
+    cached = _xml_cache.get(url)
+    if cached is not None:
+        return DocText(text=cached)
+    headers = {"User-Agent": get_settings().sec_user_agent}
+    try:
+        _throttle()
+        response = session.get(url, headers=headers)
+        response.raise_for_status()
+        raw = response.text
+    except Exception as exc:
+        kind = failure_kind(exc)
+        if isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code == 403:
+            logger.warning(
+                "SEC EDGAR returned 403 for %s; check TF_SEC_USER_AGENT or throttling", url
+            )
+        else:
+            logger.warning("SEC EDGAR document fetch failed (%s, %s): %s", url, kind, exc)
+        return DocText(failure=kind)
+    if not raw.strip():
+        return DocText(failure=PERMANENT)
+    _xml_cache.put(url, raw)
+    return DocText(text=raw)
+
+
 def cik10(cik: int) -> str:
     return str(cik).zfill(10)
 
@@ -329,9 +377,36 @@ def _is_significant(form: str) -> bool:
     return form in _SIGNIFICANT_FORMS or form.startswith("424B") or form in _FORM_D_FORMS
 
 
+def _is_ownership(form: str) -> bool:
+    return form.upper() in _OWNERSHIP_FORMS
+
+
 def _filing_url(cik: int, accession: str) -> str:
     acc_nodash = accession.replace("-", "")
     return f"{SEC_BASE}/Archives/edgar/data/{int(cik)}/{acc_nodash}/{accession}-index.htm"
+
+
+def _to_ref(f: dict[str, Any], cik: int) -> FilingRef:
+    primary_doc = f.get("primary_doc", "")
+    doc_url = _document_url(cik, f["accession"], primary_doc) if primary_doc else ""
+    return FilingRef(
+        form=f["form"],
+        date=f["iso"],
+        url=_filing_url(cik, f["accession"]),
+        accession=f["accession"],
+        primary_doc=primary_doc,
+        doc_url=doc_url,
+        items=f.get("items", ()),
+    )
+
+
+def _within_window(filings: list[dict[str, Any]], today: date):
+    """Yield newest-first filings until the first one outside the window."""
+    window = get_settings().sec_significance_recent_days
+    for f in filings:
+        if (today - f["date"]).days > window:
+            break
+        yield f
 
 
 def _build_candidates(
@@ -342,27 +417,30 @@ def _build_candidates(
     The list stops at ``_MAX_CANDIDATES``. Filings are newest-first, so the
     first one older than the window ends the scan and does not take a slot.
     """
-    window = get_settings().sec_significance_recent_days
     refs: list[FilingRef] = []
-    for f in filings:
-        if (today - f["date"]).days > window:
-            break
+    for f in _within_window(filings, today):
         if not _is_significant(f["form"]):
             continue
-        primary_doc = f.get("primary_doc", "")
-        doc_url = _document_url(cik, f["accession"], primary_doc) if primary_doc else ""
-        refs.append(
-            FilingRef(
-                form=f["form"],
-                date=f["iso"],
-                url=_filing_url(cik, f["accession"]),
-                accession=f["accession"],
-                primary_doc=primary_doc,
-                doc_url=doc_url,
-                items=f.get("items", ()),
-            )
-        )
+        refs.append(_to_ref(f, cik))
         if len(refs) >= _MAX_CANDIDATES:
+            break
+    return tuple(refs)
+
+
+def _build_ownership(
+    filings: list[dict[str, Any]], cik: int, today: date
+) -> tuple[FilingRef, ...]:
+    """Newest-first Form 4 / 144 filings inside the same window.
+
+    Capped separately at ``_MAX_OWNERSHIP`` so insider filings cannot crowd
+    out an 8-K, and one symbol cannot fetch an unbounded number of them.
+    """
+    refs: list[FilingRef] = []
+    for f in _within_window(filings, today):
+        if not _is_ownership(f["form"]):
+            continue
+        refs.append(_to_ref(f, cik))
+        if len(refs) >= _MAX_OWNERSHIP:
             break
     return tuple(refs)
 
@@ -374,6 +452,7 @@ def _build_filings(cik: int, session: _SessionProtocol, today: date) -> FilingIn
         ok=True,
         found=True,
         candidates=_build_candidates(filings, cik, today),
+        ownership=_build_ownership(filings, cik, today),
         cik=cik,
     )
 

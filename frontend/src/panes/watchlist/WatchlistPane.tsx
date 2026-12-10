@@ -3,8 +3,9 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { addSymbol, getWatchlist, removeSymbol, type WatchlistRow } from "../../api";
 import ColumnPicker from "./ColumnPicker";
 import WatchlistTable from "./WatchlistTable";
-import { compare, type SortDir, type SortKey } from "./sort";
+import { compare, isSecRemoved, type SortDir, type SortKey } from "./sort";
 import { useColumnVisibility } from "./useColumnVisibility";
+import { useDismissedFilings } from "./useSeenFilings";
 
 export default function WatchlistPane() {
   const queryClient = useQueryClient();
@@ -13,6 +14,7 @@ export default function WatchlistPane() {
   const [sortDir, setSortDir] = useState<SortDir>("asc");
   const [formError, setFormError] = useState<string | null>(null);
   const { visibleKeys, visibleColumns, toggleColumn } = useColumnVisibility();
+  const { isDismissed } = useDismissedFilings();
 
   const { data, isLoading, isError, error, isFetching, refetch } = useQuery({
     queryKey: ["watchlist"],
@@ -49,10 +51,12 @@ export default function WatchlistPane() {
   });
 
   const rows = useMemo(() => {
-    const list = [...(data ?? [])];
+    const list = (data ?? []).map((row) =>
+      isSecRemoved(row, isDismissed) ? { ...row, sec_significance: null } : row,
+    );
     list.sort((a, b) => compare(a, b, sortKey, sortDir));
     return list;
-  }, [data, sortKey, sortDir]);
+  }, [data, sortKey, sortDir, isDismissed]);
 
   function onSort(key: SortKey) {
     if (key === sortKey) {

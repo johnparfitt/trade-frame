@@ -21,6 +21,13 @@ export type SortKey =
 
 export type SortDir = "asc" | "desc";
 
+/** True when Remove has hidden this cell. A new filing URL makes it false. */
+export function isSecRemoved(row: WatchlistRow, isDismissed: (url: string) => boolean): boolean {
+  if (row.sec_significance == null || !row.sec_filing_url) return false;
+  const listed = row.sec_filings?.length ? row.sec_filings : [{ url: row.sec_filing_url }];
+  return isDismissed(row.sec_filing_url) || listed.every((filing) => isDismissed(filing.url));
+}
+
 export function compare(a: WatchlistRow, b: WatchlistRow, key: SortKey, dir: SortDir): number {
   const av = a[key];
   const bv = b[key];

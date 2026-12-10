@@ -78,17 +78,23 @@ replace that with a manual per-field mapping.
   minus `downgraded` from a fixed name list over 60 days, via UW
   `GET /api/screener/analysts` (one call per symbol, cached
   `TF_ANALYST_CACHE_TTL`, default 1 hour). A missing key or a failed lookup
-  is blank, not zero. `analyst_upgrades` lists the upgrade ids; the cell
+  is blank, not zero. `analyst_actions` lists each counted upgrade and
+  downgrade, newest first. `analyst_upgrades` lists the upgrade ids; the cell
   pulses until those ids are acknowledged in `localStorage`
-  (`tf.seenUpgrades`). Downgrades change the net and do not light the dot.
+  (`tf.seenUpgrades`). Clicking the number opens that list. Mark as read
+  acknowledges the upgrade ids and removes the dot. Downgrades change the
+  net and do not light the dot.
   This is a per-symbol score, not a screener.
 - SEC EDGAR: the watchlist SEC column comes from the free EDGAR APIs
   (`app/services/edgar.py`) — no key, but EDGAR requires a descriptive
   `User-Agent` (config `TF_SEC_USER_AGENT`) and caps callers at 10 req/s
   (`edgar.py` throttles every EDGAR call to 8 req/s; route new EDGAR calls
-  through `edgar.http_get_json` / `fetch_document_text`). `edgar.py` returns a
-  newest-first list of significant-filing *candidates* (10-K/Q, 8-K, S-1/3,
-  424B, S-8, 14A/14C, Form D); it does not itself pick the surfaced filing.
+  through `edgar.http_get_json` / `fetch_document_text` / `fetch_document_xml`).
+  `edgar.py` returns a newest-first list of significant-filing *candidates*
+  (10-K/Q, 8-K, S-1/3, 424B, S-8, 14A/14C, Form D); it does not itself pick
+  the surfaced filing. The same lookup also returns a separate newest-first
+  ownership list (Form 4, 4/A, 144, 144/A), capped at 20
+  (`edgar._MAX_OWNERSHIP`). Those do not take a significant-candidate slot.
   Document text is cached in a small LRU for the SEC scorer. Successful filing
   lists are cached for `TF_SEC_CACHE_TTL`. A failed lookup is not cached, so
   the next snapshot retries.
@@ -104,7 +110,16 @@ replace that with a manual per-field mapping.
   junk one. The cell's score, color, and hover note stay the newest qualifier;
   `sec_filings` lists every qualifier in the window. EDGAR hands the scorer at
   most 12 in-window candidates (`edgar._MAX_CANDIDATES`); older forms do not
-  take a slot. The prompt deliberately forces earnings (results, earnings-date
+  take a slot. Form 4 and Form 144 are not sent to the LLM.
+  `app/services/ownership.py` reads the raw XML: a Form 4 is kept only for
+  transaction code P, or code S whose `aff10b5One` flag is off (a 10b5-1 sale
+  is dropped; every other code is dropped). A Form 144 is a proposed sale and
+  is dropped when `planAdoptionDate` is present. Keepers get a fixed score of
+  60 — bullish for purchases, bearish for discretionary sales, neutral when
+  one filing has both — and skip `TF_SEC_SIGNIFICANCE_MIN`. They merge into
+  the cell newest-first. A definite non-match is cached in memory by accession
+  and is not written to `sec_significance_scores`; a transient document
+  failure is retried on the next snapshot. The prompt deliberately forces earnings (results, earnings-date
   announcements, guidance) and acquirer-side M&A (unless dilutive/transformational)
   below the threshold. Scores are cached per accession (filings are immutable;
   ~1 LLM call per new filing in the window) in memory, and LLM scores also
@@ -122,15 +137,21 @@ replace that with a manual per-field mapping.
   only that filing. The list's Mark as read button, and a successful "Analyze
   together", mark every filing in the cell seen. The score stays and the dot
   goes away. Remove hides every filing URL in the cell (`localStorage`); the
-  column stays blank until a new filing URL arrives. The stored score is not
-  deleted. "Analyze
+  column stays blank until a new filing URL arrives, and that blank sorts with
+  the other empty cells. The stored score is not deleted. "Analyze
   together" is a separate
   `POST /api/watchlist/{symbol}/sec-brief` — it is not part of a watchlist
   refresh. That call reads the filings together (`prompts/sec/cluster.md`,
   about 8,000 characters of each document) and stores the text in
   `sec_filing_briefs`, keyed by the sorted accessions plus the model and prompt,
-  so the same set is not analyzed again. A failed or disabled LLM call is not
-  stored. The cell score does not change. "Review" on one filing
+  so the same set is not analyzed again. A failed or unparseable LLM call is not
+  stored. When the filings bear on each other, that same call also returns one
+  score, one direction, and the paragraph. The cell then shows that score, and
+  the popup shows that single result instead of the scored filings. A refresh
+  reads the stored brief and does not call the model again. A new significant
+  filing changes the set, so the cell falls back to the newest filing until
+  the set is analyzed again. When the filings do not bear on each other, the
+  list stays and the cell score does not change. "Review" on one filing
   (`POST /api/watchlist/{symbol}/sec-review`, prompt `prompts/sec/review.md`,
   the same document cap as the first score) asks a second model whether it
   agrees. That reply is not stored. Confirming replaces the accession's row

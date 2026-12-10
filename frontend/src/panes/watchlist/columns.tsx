@@ -5,11 +5,12 @@ import {
   applySecReview,
   secBrief,
   secReview,
+  type SecBrief,
   type SecFiling,
   type SecReview,
   type WatchlistRow,
 } from "../../api";
-import type { SortKey } from "./sort";
+import { isSecRemoved, type SortKey } from "./sort";
 import { useDismissedFilings, useSeenFilings, useSeenUpgrades } from "./useSeenFilings";
 
 export interface Column {
@@ -117,29 +118,126 @@ function fmtAnalyst(v: number): string {
 
 // Analysts cell: upgrades minus downgrades over 60 days. A pulsing dot means
 // an upgrade in that window has not been acknowledged. Clicking the number
-// marks every current upgrade for this symbol seen; the number stays.
-// Downgrades never light the dot. A failed lookup stays a dash.
+// opens the list and does not clear the dot. Mark as read marks every current
+// upgrade for this symbol seen. Downgrades never light the dot. A failed
+// lookup stays a dash.
 function AnalystCell({ row }: { row: WatchlistRow }) {
   const { isSeen, markSeenMany } = useSeenUpgrades();
+  const [open, setOpen] = useState(false);
+  const [pos, setPos] = useState<{ x: number; y: number; above: boolean } | null>(null);
+  const buttonRef = useRef<HTMLButtonElement>(null);
+  const panelRef = useRef<HTMLDivElement>(null);
   const ids = row.analyst_upgrades ?? [];
+  const actions = row.analyst_actions ?? [];
   const unseen = ids.some((id) => !isSeen(id));
+
+  useEffect(() => {
+    if (!open) return;
+    function onPointer(event: MouseEvent) {
+      const target = event.target as Node;
+      if (buttonRef.current?.contains(target) || panelRef.current?.contains(target)) return;
+      setOpen(false);
+    }
+    function onKey(event: KeyboardEvent) {
+      if (event.key === "Escape") setOpen(false);
+    }
+    document.addEventListener("mousedown", onPointer);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onPointer);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [open]);
+
   if (row.analyst_net == null) return <>—</>;
+
+  function toggle() {
+    const el = buttonRef.current;
+    if (el) {
+      const rect = el.getBoundingClientRect();
+      const spaceBelow = window.innerHeight - rect.bottom;
+      const above = spaceBelow < 240 && rect.top > spaceBelow;
+      setPos({
+        x: Math.min(rect.right, window.innerWidth - 8),
+        y: above ? rect.top - 4 : rect.bottom + 4,
+        above,
+      });
+    }
+    setOpen((value) => !value);
+  }
+
+  function markRead() {
+    markSeenMany(ids);
+    setOpen(false);
+  }
+
   return (
-    <button
-      type="button"
-      className="inline-flex items-center justify-end gap-1"
-      aria-label={unseen ? "Acknowledge analyst upgrades" : "Analyst upgrades minus downgrades"}
-      onClick={() => markSeenMany(ids)}
-    >
-      {unseen ? (
-        <span className="inline-block h-2 w-2 animate-pulse rounded-full bg-sky-400" aria-hidden />
-      ) : null}
-      {fmtAnalyst(row.analyst_net)}
-    </button>
+    <>
+      <button
+        ref={buttonRef}
+        type="button"
+        className="inline-flex items-center justify-end gap-1 hover:underline"
+        aria-label="Analyst upgrades and downgrades"
+        aria-expanded={open}
+        onClick={toggle}
+      >
+        {unseen ? (
+          <span className="inline-block h-2 w-2 animate-pulse rounded-full bg-sky-400" aria-hidden />
+        ) : null}
+        {fmtAnalyst(row.analyst_net)}
+      </button>
+      {open &&
+        pos &&
+        createPortal(
+          <div
+            ref={panelRef}
+            className="fixed z-50 flex max-h-[min(24rem,70vh)] w-max max-w-sm -translate-x-full flex-col rounded-md border border-slate-700 bg-slate-900/95 text-left text-xs leading-relaxed shadow-xl"
+            style={
+              pos.above
+                ? { left: pos.x, bottom: window.innerHeight - pos.y }
+                : { left: pos.x, top: pos.y }
+            }
+          >
+            <div className="min-h-0 overflow-y-auto px-3 py-2">
+              <div className="mb-1 font-semibold text-slate-200">Analysts, 60 days</div>
+              {actions.length === 0 ? (
+                <p className="text-slate-400">No upgrades or downgrades.</p>
+              ) : (
+                <ul className="space-y-1">
+                  {actions.map((action, index) => (
+                    <li key={`${action.action}-${action.name}-${action.date}-${index}`}>
+                      <span className={action.action === "downgraded" ? "text-rose-400" : "text-emerald-400"}>
+                        {action.action === "downgraded" ? "Downgrade" : "Upgrade"}
+                      </span>
+                      <span className="text-slate-200"> {action.name}</span>
+                      <span className="text-slate-400"> · {action.date}</span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+            <div className="border-t border-slate-800 px-3 py-2">
+              <button
+                type="button"
+                className="rounded border border-slate-600 px-2 py-1 text-slate-200 hover:bg-slate-800"
+                onMouseDown={(event) => {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  markRead();
+                }}
+              >
+                Mark as read
+              </button>
+            </div>
+          </div>,
+          document.body,
+        )}
+    </>
   );
 }
 
 const RECENT_DAYS = 7;
+const OWNERSHIP_FORMS = new Set(["4", "4/A", "144", "144/A"]);
 
 function daysSinceFiling(iso: string | null): number | null {
   if (!iso) return null;
@@ -155,10 +253,12 @@ function daysSinceFiling(iso: string | null): number | null {
 // SEC cell: blank unless a filing cleared the significance bar. Shows the newest
 // score (color-coded) and a pulsing dot while any filing from the last 7 days
 // is unseen. Clicking the score opens the list and does not call the model.
-// Review, inside that list, sends one filing for a second read. Mark as read
-// (and a successful Analyze together) marks every filing in the cell seen and
-// removes the dot. Remove hides those filings from the column until a new one
-// arrives.
+// Review, inside that list, sends one filing for a second read. Analyze
+// together reads the scored filings as a set. When they bear on each other,
+// the cell and this popup show that one score and paragraph instead of the
+// scored filings. Mark as read (and a successful Analyze together) marks every
+// filing in the cell seen and removes the dot. Remove hides those filings
+// from the column until a new one arrives.
 function SecCell({ row }: { row: WatchlistRow }) {
   const { isSeen, markSeen, markSeenMany } = useSeenFilings();
   const { isDismissed, dismissMany } = useDismissedFilings();
@@ -166,7 +266,7 @@ function SecCell({ row }: { row: WatchlistRow }) {
   if (row.sec_significance == null || !row.sec_filing_url) return <>—</>;
 
   const listed = filings.length > 0 ? filings : [loneFiling(row)];
-  if (isDismissed(row.sec_filing_url) || listed.every((filing) => isDismissed(filing.url))) {
+  if (isSecRemoved(row, isDismissed)) {
     return <span className="text-slate-500">—</span>;
   }
 
@@ -223,7 +323,8 @@ function SecFilingsMenu({
   const [open, setOpen] = useState(false);
   const [pos, setPos] = useState<{ x: number; y: number; above: boolean } | null>(null);
   const [tip, setTip] = useState<{ x: number; y: number } | null>(null);
-  const [brief, setBrief] = useState<string | null>(null);
+  const queryClient = useQueryClient();
+  const [brief, setBrief] = useState<SecBrief | null>(null);
   const [briefError, setBriefError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const buttonRef = useRef<HTMLButtonElement>(null);
@@ -271,13 +372,23 @@ function SecFilingsMenu({
     setOpen((value) => !value);
   }
 
+  const combined = brief?.related
+    ? { text: brief.text, score: brief.score, direction: brief.direction }
+    : row.sec_combined_text
+      ? { text: row.sec_combined_text, score, direction: row.sec_significance_direction }
+      : null;
+  const shown = combined ? filings.filter((filing) => OWNERSHIP_FORMS.has(filing.form)) : filings;
+
   async function analyze() {
     setBusy(true);
     setBriefError(null);
     try {
       const result = await secBrief(row.symbol);
-      setBrief(result.text);
+      setBrief(result);
       markRowRead();
+      if (result.related) {
+        await queryClient.invalidateQueries({ queryKey: ["watchlist"] });
+      }
     } catch (err) {
       setBriefError(err instanceof Error ? err.message : "Analysis failed");
     } finally {
@@ -336,35 +447,58 @@ function SecFilingsMenu({
             }
           >
             <div className="min-h-0 overflow-y-auto px-3 py-2">
-              <div className="mb-1 font-semibold text-slate-200">Significant filings, 30 days</div>
-              <ul className="space-y-2">
-                {filings.map((filing) => (
-                  <li key={filing.url}>
-                    <a
-                      href={filing.url}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="hover:underline"
-                      onClick={() => markSeen(filing.url)}
-                    >
-                      <span className={significanceClass(filing.direction, filing.score)}>
-                        {filing.score}
-                      </span>
-                      <span className="text-slate-400">
-                        {" "}
-                        {filing.form} · {filing.date}
-                      </span>
-                    </a>
-                    <div className="text-slate-300">{filing.reason}</div>
-                    <FilingReview symbol={row.symbol} filing={filing} />
-                  </li>
-                ))}
-              </ul>
+              {combined ? (
+                <>
+                  <div className="mb-1 font-semibold text-slate-200">Combined read</div>
+                  <p>
+                    <span className={significanceClass(combined.direction, combined.score)}>
+                      {combined.score}
+                    </span>
+                    {combined.direction && (
+                      <span className="text-slate-400"> {combined.direction}</span>
+                    )}
+                  </p>
+                  <p className="mt-1 whitespace-pre-wrap text-slate-200">{combined.text}</p>
+                </>
+              ) : (
+                <div className="mb-1 font-semibold text-slate-200">Significant filings, 30 days</div>
+              )}
+              {shown.length > 0 && (
+                <>
+                  {combined && (
+                    <div className="mb-1 mt-3 font-semibold text-slate-200">Insider filings</div>
+                  )}
+                  <ul className="space-y-2">
+                    {shown.map((filing) => (
+                      <li key={filing.url}>
+                        <a
+                          href={filing.url}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="hover:underline"
+                          onClick={() => markSeen(filing.url)}
+                        >
+                          <span className={significanceClass(filing.direction, filing.score)}>
+                            {filing.score}
+                          </span>
+                          <span className="text-slate-400">
+                            {" "}
+                            {filing.form} · {filing.date}
+                          </span>
+                        </a>
+                        <div className="text-slate-300">{filing.reason}</div>
+                        <FilingReview symbol={row.symbol} filing={filing} />
+                      </li>
+                    ))}
+                  </ul>
+                </>
+              )}
             </div>
             <div className="flex shrink-0 flex-wrap items-center gap-2 border-t border-slate-800 px-3 py-2">
               {filings.length > 1 &&
+                !combined &&
                 (brief ? (
-                  <p className="w-full whitespace-pre-wrap text-slate-200">{brief}</p>
+                  <p className="w-full whitespace-pre-wrap text-slate-200">{brief.text}</p>
                 ) : (
                   <button
                     type="button"
