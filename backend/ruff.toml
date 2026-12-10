@@ -1,0 +1,29 @@
+# Ruff config for the backend (lint + format). Run from backend/:
+#   ./.venv/bin/ruff check .        # lint
+#   ./.venv/bin/ruff check . --fix  # lint + autofix
+#   ./.venv/bin/ruff format .       # format
+target-version = "py313"
+line-length = 100
+
+[lint]
+# E/W pycodestyle, F pyflakes, I isort, UP pyupgrade, B bugbear, SIM simplify.
+select = ["E", "W", "F", "I", "UP", "B", "SIM"]
+# PEP 695 generic-syntax rewrites (class Foo[T]) are unsafe and purely
+# stylistic; keep the explicit TypeVar/Generic form.
+ignore = ["UP046", "UP047"]
+
+[lint.flake8-bugbear]
+# FastAPI dependency injection intentionally puts calls in argument defaults.
+extend-immutable-calls = [
+    "fastapi.Depends",
+    "fastapi.Query",
+    "fastapi.Path",
+    "fastapi.Body",
+    "fastapi.Header",
+    "fastapi.Form",
+    "fastapi.File",
+    "fastapi.Cookie",
+]
+
+[format]
+quote-style = "double"

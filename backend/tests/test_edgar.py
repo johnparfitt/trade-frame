@@ -80,7 +80,13 @@ def _submissions(rows: list[dict]) -> dict:
 
 
 def _row(form, d, accession, *, primary_doc="", items=""):
-    return {"form": form, "date": d, "accession": accession, "primary_doc": primary_doc, "items": items}
+    return {
+        "form": form,
+        "date": d,
+        "accession": accession,
+        "primary_doc": primary_doc,
+        "items": items,
+    }
 
 
 # --- pure helpers -----------------------------------------------------------

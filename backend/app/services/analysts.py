@@ -17,7 +17,7 @@ import logging
 import threading
 import time
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta
 
 from app.config import get_settings
 from app.services.uw import UnusualWhalesClient, UnusualWhalesClientProtocol
@@ -191,16 +191,14 @@ def _parse_ts(value: object) -> datetime | None:
     except ValueError:
         return None
     if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=timezone.utc)
+        parsed = parsed.replace(tzinfo=UTC)
     return parsed
 
 
 def score_ratings(symbol: str, rows: list, *, today: date) -> AnalystScore:
     """Score one ticker's rating rows. ``rows`` is the UW ``data`` list."""
     symbol = symbol.strip().upper()
-    cutoff = datetime.combine(today, datetime.min.time(), tzinfo=timezone.utc) - timedelta(
-        days=WINDOW_DAYS
-    )
+    cutoff = datetime.combine(today, datetime.min.time(), tzinfo=UTC) - timedelta(days=WINDOW_DAYS)
     upgrades = 0
     downgrades = 0
     upgrade_ids: list[str] = []

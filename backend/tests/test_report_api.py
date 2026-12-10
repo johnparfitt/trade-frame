@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import date, datetime, timezone
+from datetime import UTC, date, datetime
 
 import pytest
 from fastapi.testclient import TestClient
@@ -111,7 +111,7 @@ def test_get_reports_returns_stored_rows(client: TestClient, db_session):
     db.add(
         DailyReport(
             session_date=date(2026, 9, 18),
-            generated_at=datetime.now(timezone.utc),
+            generated_at=datetime.now(UTC),
             model="test-model",
             analysis="- an anomaly",
             raw_json="{}",
@@ -133,7 +133,7 @@ def test_get_report_raw_returns_stored_json(client: TestClient, db_session):
     db.add(
         DailyReport(
             session_date=date(2026, 9, 18),
-            generated_at=datetime.now(timezone.utc),
+            generated_at=datetime.now(UTC),
             model="test-model",
             analysis="- an anomaly",
             raw_json='{"date":"2026-09-18","unusual_options":[]}',

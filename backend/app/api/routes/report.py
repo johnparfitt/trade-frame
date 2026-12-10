@@ -55,5 +55,7 @@ def generate_report(db: Session = Depends(get_db)) -> ReportStatus:
 def get_report_raw(session_date: date, db: Session = Depends(get_db)) -> Response:
     raw = report.get_raw_json(db, session_date)
     if raw is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="No report for that date.")
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="No report for that date."
+        )
     return Response(content=raw, media_type="application/json")

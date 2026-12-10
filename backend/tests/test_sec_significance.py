@@ -80,10 +80,18 @@ def _ref(form, d, accession, *, doc, items=()):
 
 def test_heuristic_form_and_item_mapping():
     assert sec_significance._heuristic("8-K", ["2.02"]) == (25, "neutral", "results of operations")
-    assert sec_significance._heuristic("8-K", ["3.02"]) == (70, "bearish", "unregistered equity sale (dilution)")
+    assert sec_significance._heuristic("8-K", ["3.02"]) == (
+        70,
+        "bearish",
+        "unregistered equity sale (dilution)",
+    )
     assert sec_significance._heuristic("8-K", []) == (35, "neutral", "current report (8-K)")
     assert sec_significance._heuristic("10-Q", [])[0] == 30
-    assert sec_significance._heuristic("424B5", []) == (70, "bearish", "prospectus / offering (supply)")
+    assert sec_significance._heuristic("424B5", []) == (
+        70,
+        "bearish",
+        "prospectus / offering (supply)",
+    )
     assert sec_significance._heuristic("ZZZ", []) == sec_significance._DEFAULT_HEURISTIC
 
 
@@ -93,7 +101,9 @@ def test_heuristic_form_and_item_mapping():
 def test_evaluate_returns_highest_recent_above_threshold():
     cand = _ref("8-K", _recent(1), "acc1", doc="http://doc1")
     session = _DocSession({"http://doc1": "news about a large offering"})
-    llm = _FakeLLM(lambda p: '{"score": 80, "direction": "bearish", "reason": "Priced $150M offering"}')
+    llm = _FakeLLM(
+        lambda p: '{"score": 80, "direction": "bearish", "reason": "Priced $150M offering"}'
+    )
 
     res = sec_significance.evaluate("T", [cand], session=session, llm_client=llm)
 
@@ -109,7 +119,13 @@ def test_evaluate_skips_worthless_filing_above_a_real_one():
     junk = _ref("8-K", _recent(1), "accJunk", doc="http://junk")
     real = _ref("424B5", _recent(2), "accReal", doc="http://real")
     session = _DocSession({"http://junk": "JUNK routine", "http://real": "REAL offering"})
-    llm = _FakeLLM(lambda p: '{"score": 20, "reason": "routine"}' if "JUNK" in p else '{"score": 90, "direction": "bearish", "reason": "offering"}')
+    llm = _FakeLLM(
+        lambda p: (
+            '{"score": 20, "reason": "routine"}'
+            if "JUNK" in p
+            else '{"score": 90, "direction": "bearish", "reason": "offering"}'
+        )
+    )
 
     res = sec_significance.evaluate("T", [junk, real], session=session, llm_client=llm)
 
@@ -135,7 +151,11 @@ def test_evaluate_returns_every_in_window_qualifier():
     junk = _ref("10-Q", _recent(3), "junk", doc="http://junk")
     older = _ref("8-K", _recent(8), "f2", doc="http://f2")
     session = _DocSession(
-        {"http://f1": "FIRST offering", "http://junk": "routine quarterly", "http://f2": "SECOND offering"}
+        {
+            "http://f1": "FIRST offering",
+            "http://junk": "routine quarterly",
+            "http://f2": "SECOND offering",
+        }
     )
 
     def respond(prompt: str) -> str:
@@ -289,7 +309,13 @@ def test_evaluate_stops_scan_at_first_stale_candidate():
     fresh_junk = _ref("8-K", _recent(1), "fresh", doc="http://fresh")
     stale_real = _ref("424B5", _recent(31), "stale", doc="http://stale")
     session = _DocSession({"http://fresh": "routine", "http://stale": "offering"})
-    llm = _FakeLLM(lambda p: '{"score": 20, "reason": "routine"}' if "routine" in p else '{"score": 95, "direction": "bearish", "reason": "offering"}')
+    llm = _FakeLLM(
+        lambda p: (
+            '{"score": 20, "reason": "routine"}'
+            if "routine" in p
+            else '{"score": 95, "direction": "bearish", "reason": "offering"}'
+        )
+    )
 
     res = sec_significance.evaluate("T", [fresh_junk, stale_real], session=session, llm_client=llm)
 
@@ -371,7 +397,9 @@ def test_earnings_item_stays_below_threshold(monkeypatch):
 # --- Form 4 / Form 144 ------------------------------------------------------
 
 
-def _txn(code: str, shares: str | None = None, plan: str | None = None, *, derivative: bool = False) -> str:
+def _txn(
+    code: str, shares: str | None = None, plan: str | None = None, *, derivative: bool = False
+) -> str:
     tag = "derivativeTransaction" if derivative else "nonDerivativeTransaction"
     amounts = ""
     if shares is not None:
@@ -387,14 +415,24 @@ def _txn(code: str, shares: str | None = None, plan: str | None = None, *, deriv
 
 
 def _form4(*transactions: str) -> str:
-    return "<ownershipDocument><nonDerivativeTable>" + "".join(transactions) + "</nonDerivativeTable></ownershipDocument>"
+    return (
+        "<ownershipDocument><nonDerivativeTable>"
+        + "".join(transactions)
+        + "</nonDerivativeTable></ownershipDocument>"
+    )
 
 
 def _form144(*, plan_date: str | None = None, units: tuple[str, ...] = ()) -> str:
-    lots = "".join(f"<securitiesInformation><noOfUnitsSold>{n}</noOfUnitsSold></securitiesInformation>" for n in units)
+    lots = "".join(
+        f"<securitiesInformation><noOfUnitsSold>{n}</noOfUnitsSold></securitiesInformation>"
+        for n in units
+    )
     plan = ""
     if plan_date is not None:
-        plan = f"<noticeSignature><planAdoptionDates><planAdoptionDate>{plan_date}</planAdoptionDate></planAdoptionDates></noticeSignature>"
+        plan = (
+            f"<noticeSignature><planAdoptionDates><planAdoptionDate>{plan_date}"
+            "</planAdoptionDate></planAdoptionDates></noticeSignature>"
+        )
     return f"<edgarSubmission>{lots}{plan}</edgarSubmission>"
 
 
@@ -515,9 +553,7 @@ def test_evaluate_merges_ownership_ahead_of_an_older_filing():
 def test_evaluate_keeps_a_newer_filing_ahead_of_an_older_form4():
     form4 = _ref("4", _recent(4), "buy", doc="http://buy")
     eight = _ref("8-K", _recent(1), "eight", doc="http://eight")
-    session = _DocSession(
-        {"http://buy": _form4(_txn("P", "10")), "http://eight": "buyback"}
-    )
+    session = _DocSession({"http://buy": _form4(_txn("P", "10")), "http://eight": "buyback"})
     llm = _FakeLLM(lambda _p: '{"score": 75, "direction": "bullish", "reason": "Buyback"}')
 
     res = sec_significance.evaluate(
@@ -532,8 +568,14 @@ def test_planned_sale_is_remembered_and_not_refetched():
     cand = _ref("4", _recent(1), "planned", doc="http://planned")
     session = _DocSession({"http://planned": _form4(_txn("S", "8000", "1"))})
 
-    assert sec_significance.evaluate("T", [], session=session, ownership_filings=[cand]) is sec_significance.EMPTY
-    assert sec_significance.evaluate("T", [], session=session, ownership_filings=[cand]) is sec_significance.EMPTY
+    assert (
+        sec_significance.evaluate("T", [], session=session, ownership_filings=[cand])
+        is sec_significance.EMPTY
+    )
+    assert (
+        sec_significance.evaluate("T", [], session=session, ownership_filings=[cand])
+        is sec_significance.EMPTY
+    )
     assert session.gets == ["http://planned"]
 
 
@@ -551,7 +593,10 @@ def test_transient_ownership_fetch_is_retried():
     cand = _ref("4", _recent(1), "flaky", doc="http://flaky")
     session = _Flaky()
 
-    assert sec_significance.evaluate("T", [], session=session, ownership_filings=[cand]) is sec_significance.EMPTY
+    assert (
+        sec_significance.evaluate("T", [], session=session, ownership_filings=[cand])
+        is sec_significance.EMPTY
+    )
     res = sec_significance.evaluate("T", [], session=session, ownership_filings=[cand])
 
     assert res.score == 60
@@ -563,7 +608,10 @@ def test_stale_ownership_filing_is_not_fetched():
     cand = _ref("4", _recent(40), "old", doc="http://old")
     session = _DocSession({"http://old": _form4(_txn("P", "10"))})
 
-    assert sec_significance.evaluate("T", [], session=session, ownership_filings=[cand]) is sec_significance.EMPTY
+    assert (
+        sec_significance.evaluate("T", [], session=session, ownership_filings=[cand])
+        is sec_significance.EMPTY
+    )
     assert session.gets == []
 
 
@@ -571,8 +619,14 @@ def test_unparseable_ownership_xml_is_not_flagged_or_refetched():
     cand = _ref("144", _recent(1), "junk", doc="http://junk")
     session = _DocSession({"http://junk": "this is not xml"})
 
-    assert sec_significance.evaluate("T", [], session=session, ownership_filings=[cand]) is sec_significance.EMPTY
-    assert sec_significance.evaluate("T", [], session=session, ownership_filings=[cand]) is sec_significance.EMPTY
+    assert (
+        sec_significance.evaluate("T", [], session=session, ownership_filings=[cand])
+        is sec_significance.EMPTY
+    )
+    assert (
+        sec_significance.evaluate("T", [], session=session, ownership_filings=[cand])
+        is sec_significance.EMPTY
+    )
     assert session.gets == ["http://junk"]
 
 
@@ -582,5 +636,7 @@ def test_parse_llm_json_handles_fences_and_direction():
     ) == (72, "bearish", "x")
     # Missing/invalid direction normalizes to neutral.
     assert sec_significance._parse_llm_json('{"score": 72, "reason": "x"}') == (72, "neutral", "x")
-    assert sec_significance._parse_llm_json('{"score": 72, "direction": "sideways", "reason": "x"}') == (72, "neutral", "x")
+    assert sec_significance._parse_llm_json(
+        '{"score": 72, "direction": "sideways", "reason": "x"}'
+    ) == (72, "neutral", "x")
     assert sec_significance._parse_llm_json("no json here") is None

@@ -8,7 +8,7 @@ from __future__ import annotations
 import logging
 from collections import defaultdict
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import delete, distinct, func, select
@@ -17,8 +17,8 @@ from sqlalchemy.orm import Session, sessionmaker
 from app.config import get_settings
 from app.db.models import BreadthDay, DailyBar, UniverseTicker
 from app.db.session import SessionLocal
-from app.services.jobs import JobRunner
 from app.services.http_util import redact_secrets
+from app.services.jobs import JobRunner
 from app.services.massive import GroupedBar, MassiveClient, MassiveClientProtocol
 
 logger = logging.getLogger(__name__)
@@ -63,7 +63,9 @@ def _sma(values: list[float], n: int) -> float | None:
     return sum(values[-n:]) / n
 
 
-def _avg_close_x_avg_volume(closes: list[float], volumes: list[float], n: int = MONTH_DAYS) -> float | None:
+def _avg_close_x_avg_volume(
+    closes: list[float], volumes: list[float], n: int = MONTH_DAYS
+) -> float | None:
     if len(closes) < n or len(volumes) < n:
         return None
     return (sum(closes[-n:]) / n) * (sum(volumes[-n:]) / n)
@@ -163,12 +165,7 @@ def compute_day(
             have_ma = True
             sma20 = _sma(closes, SMA_FAST)
             sma50 = _sma(closes, SMA_SLOW)
-            if (
-                liquid
-                and sma20 is not None
-                and sma50 is not None
-                and closes[-1] > sma20 > sma50
-            ):
+            if liquid and sma20 is not None and sma50 is not None and closes[-1] > sma20 > sma50:
                 ma_stack += 1
 
     return DayCounts(
@@ -328,11 +325,11 @@ def _refresh_universe(db: Session, client: MassiveClientProtocol) -> None:
         return
 
     newest = db.scalar(select(func.max(UniverseTicker.refreshed_at)))
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     count = db.scalar(select(func.count(UniverseTicker.symbol))) or 0
     if newest is not None:
         if newest.tzinfo is None:
-            newest = newest.replace(tzinfo=timezone.utc)
+            newest = newest.replace(tzinfo=UTC)
         # Ignore a leftover test-sized universe after TF_BREADTH_TICKERS is unset.
         if now - newest < UNIVERSE_TTL and count >= 1000:
             return
@@ -347,7 +344,7 @@ def _refresh_universe(db: Session, client: MassiveClientProtocol) -> None:
 
 def _replace_universe(db: Session, symbols: list[str]) -> None:
     db.execute(delete(UniverseTicker))
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     db.bulk_insert_mappings(
         UniverseTicker,
         [{"symbol": s, "refreshed_at": now} for s in symbols],
@@ -402,7 +399,9 @@ def _replace_bars_for_date(
 
 def _prune_old_bars(db: Session, lookback: int) -> None:
     dates = list(
-        db.scalars(select(distinct(DailyBar.session_date)).order_by(DailyBar.session_date.desc())).all()
+        db.scalars(
+            select(distinct(DailyBar.session_date)).order_by(DailyBar.session_date.desc())
+        ).all()
     )
     keep = set(dates[:lookback])
     if len(dates) > lookback:
@@ -425,8 +424,7 @@ def _load_series(
         closes_map[row.symbol].append(row.close)
         volumes_map[row.symbol].append(row.volume)
     return {
-        symbol: (dates_map[symbol], closes_map[symbol], volumes_map[symbol])
-        for symbol in dates_map
+        symbol: (dates_map[symbol], closes_map[symbol], volumes_map[symbol]) for symbol in dates_map
     }
 
 
@@ -439,7 +437,7 @@ def _recompute_all(db: Session, universe: set[str]) -> None:
     series = _load_series(db, universe)
     prior_up: list[int] = []
     prior_down: list[int] = []
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     db.execute(delete(BreadthDay))
     mappings = []
     for session_date in dates:

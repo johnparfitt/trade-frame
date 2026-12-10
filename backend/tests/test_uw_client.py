@@ -17,7 +17,9 @@ from app.services.uw import (
 
 def _client(handler) -> UnusualWhalesClient:
     transport = httpx.MockTransport(handler)
-    return UnusualWhalesClient("secret-token", client=httpx.Client(transport=transport, timeout=5.0))
+    return UnusualWhalesClient(
+        "secret-token", client=httpx.Client(transport=transport, timeout=5.0)
+    )
 
 
 def test_daily_report_sends_auth_headers_and_returns_data():

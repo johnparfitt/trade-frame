@@ -93,7 +93,7 @@ def enriched_rows(db: Session) -> list[WatchlistRow]:
     items = list_symbols(db)
     futures = [_snapshot_future(item.symbol) for item in items]
     rows: list[WatchlistRow] = []
-    for item, future in zip(items, futures):
+    for item, future in zip(items, futures, strict=True):
         try:
             snap = future.result()
         except Exception as exc:  # get_snapshot never raises; keep one bad row from failing all

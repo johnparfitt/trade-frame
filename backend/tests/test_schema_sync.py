@@ -12,7 +12,7 @@ fail loudly instead of silently dropping/erroring on data at request time.
 from __future__ import annotations
 
 import dataclasses
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from app.schemas import WatchlistRow
 from app.services.analysts import AnalystAction
@@ -60,9 +60,7 @@ def _fully_populated_snapshot() -> SymbolSnapshot:
             values[f.name] = ("NVDA|dan ives|2026-11-01T12:00:00Z",)
             continue
         if f.name == "analyst_actions":
-            values[f.name] = (
-                AnalystAction(action="upgraded", name="Dan Ives", date="2026-11-01"),
-            )
+            values[f.name] = (AnalystAction(action="upgraded", name="Dan Ives", date="2026-11-01"),)
             continue
         if f.name == "sec_filings":
             values[f.name] = (
@@ -100,7 +98,7 @@ class _FakeItem:
 
 def test_build_row_carries_every_snapshot_value_through_unchanged():
     snap = _fully_populated_snapshot()
-    added_at = datetime(2024, 1, 1, tzinfo=timezone.utc)
+    added_at = datetime(2024, 1, 1, tzinfo=UTC)
     item = _FakeItem(symbol=snap.symbol, added_at=added_at)
 
     row = build_row(item, snap)  # type: ignore[arg-type]
@@ -112,10 +110,14 @@ def test_build_row_carries_every_snapshot_value_through_unchanged():
             assert list(got) == list(want)
             continue
         if f.name == "analyst_actions":
-            assert [item.model_dump() for item in got] == [dataclasses.asdict(item) for item in want]
+            assert [item.model_dump() for item in got] == [
+                dataclasses.asdict(item) for item in want
+            ]
             continue
         if f.name == "sec_filings":
-            assert [item.model_dump() for item in got] == [dataclasses.asdict(item) for item in want]
+            assert [item.model_dump() for item in got] == [
+                dataclasses.asdict(item) for item in want
+            ]
             continue
         assert got == want, f"build_row() did not carry '{f.name}' through unchanged"
     assert row.added_at == added_at

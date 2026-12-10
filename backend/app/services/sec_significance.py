@@ -34,9 +34,10 @@ import hashlib
 import json
 import logging
 import re
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
-from datetime import date, datetime, timezone
-from typing import Any, Callable, Sequence
+from datetime import UTC, date, datetime
+from typing import Any
 
 import httpx
 from sqlalchemy.orm import Session
@@ -223,7 +224,7 @@ def _save_stored(accession: str, key: str, result: tuple[int, str, str]) -> bool
                     score=score,
                     direction=direction,
                     reason=reason,
-                    scored_at=datetime.now(timezone.utc),
+                    scored_at=datetime.now(UTC),
                 )
             )
             db.commit()
@@ -408,9 +409,7 @@ def _collect(
                 owned = httpx.Client(timeout=30.0)
                 active = owned
 
-            score, direction, reason = _score_one(
-                cand, session=active, llm_client=llm_client
-            )
+            score, direction, reason = _score_one(cand, session=active, llm_client=llm_client)
             if score > threshold:
                 hits.append(_Hit(ref=cand, score=score, direction=direction, reason=reason))
         return tuple(hits)
@@ -517,7 +516,9 @@ def _collect_ownership(
             except Exception as exc:
                 # Don't cache a crash: the next snapshot retries this filing,
                 # and one bad document must not blank the rest of the column.
-                logger.warning("SEC ownership classification failed for %s: %s", cand.accession, exc)
+                logger.warning(
+                    "SEC ownership classification failed for %s: %s", cand.accession, exc
+                )
         return tuple(hits)
     finally:
         if owned is not None:
@@ -566,7 +567,9 @@ def _load_cluster_prompt() -> str:
 def _brief_key(accessions: Sequence[str]) -> str | None:
     """Hash of sorted accessions + model + cluster prompt. None skips the store."""
     try:
-        raw = f"{get_settings().llm_model}\n{_load_cluster_prompt()}\n" + "\n".join(sorted(accessions))
+        raw = f"{get_settings().llm_model}\n{_load_cluster_prompt()}\n" + "\n".join(
+            sorted(accessions)
+        )
     except Exception as exc:
         logger.warning("SEC cluster brief: prompt unavailable for the store: %s", exc)
         return None
@@ -736,7 +739,7 @@ def cluster_brief(
             logger.warning("SEC cluster brief: unparseable LLM output for %s", symbol)
             raise BriefUnavailable("unparseable analysis")
         related, score, direction, text = parsed
-        generated_at = datetime.now(timezone.utc)
+        generated_at = datetime.now(UTC)
         brief = Brief(
             text=text,
             generated_at=generated_at,
@@ -796,14 +799,24 @@ def _parse_review(text: str) -> tuple[bool, int, str, str] | None:
     agrees_raw = obj.get("agrees")
     if isinstance(agrees_raw, bool):
         agrees = agrees_raw
-    elif isinstance(agrees_raw, str) and agrees_raw.strip().lower() in ("true", "false", "yes", "no"):
+    elif isinstance(agrees_raw, str) and agrees_raw.strip().lower() in (
+        "true",
+        "false",
+        "yes",
+        "no",
+    ):
         agrees = agrees_raw.strip().lower() in ("true", "yes")
     else:
         return None
     reason = str(obj.get("reason") or "").strip()[:500]
     if not reason:
         return None
-    return agrees, _clamp_score(obj.get("score")), _normalize_direction(obj.get("direction")), reason
+    return (
+        agrees,
+        _clamp_score(obj.get("score")),
+        _normalize_direction(obj.get("direction")),
+        reason,
+    )
 
 
 def _build_review_prompt(cand: FilingRef, current: tuple[int, str, str], text: str) -> str:

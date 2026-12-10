@@ -43,7 +43,9 @@ def _snapshot(symbol: str) -> SymbolSnapshot:
         sec_filing_form="8-K",
         sec_filing_date="2026-09-30",
         sec_significance=82,
-        sec_significance_note="Significance 82/100 (bearish)\n8-K filed 2026-09-30\nPriced offering",
+        sec_significance_note=(
+            "Significance 82/100 (bearish)\n8-K filed 2026-09-30\nPriced offering"
+        ),
         sec_significance_direction="bearish",
         sec_filings=(
             SecFiling(
@@ -279,7 +281,9 @@ def test_sec_brief_persists_and_second_call_skips_llm(client, monkeypatch, signi
     assert overlaid.combined_text == "The takedown changes the shelf."
     assert len(calls) == 3
 
-    later = _filing_info(("acc-a", 1, "http://d1"), ("acc-b", 8, "http://d2"), ("acc-c", 2, "http://d3"))
+    later = _filing_info(
+        ("acc-a", 1, "http://d1"), ("acc-b", 8, "http://d2"), ("acc-c", 2, "http://d3")
+    )
     fallen_back = sec_significance.evaluate("META", later.candidates)
     assert fallen_back.combined_text is None
     assert fallen_back.score == 85
@@ -316,7 +320,9 @@ def test_sec_brief_failure_is_not_stored(client, monkeypatch, significance_store
 def test_sec_brief_unrelated_does_not_change_the_cell(client, monkeypatch, significance_store):
     def run(prompt: str, *, model=None, client=None) -> str:  # noqa: ARG001
         if "Filing 1" in prompt:
-            return '{"related": false, "score": null, "direction": null, "text": "Separate events."}'
+            return (
+                '{"related": false, "score": null, "direction": null, "text": "Separate events."}'
+            )
         if "http://d1" in prompt:
             return '{"score": 85, "direction": "bearish", "reason": "takedown"}'
         return '{"score": 80, "direction": "bearish", "reason": "shelf"}'
@@ -361,10 +367,7 @@ def _score_rows(significance_store) -> list[SecSignificanceScore]:
 
 def _review_run(prompt: str, *, model=None, client=None) -> str:  # noqa: ARG001
     if "agree with the current analysis" in prompt:
-        return (
-            '{"agrees": false, "score": 28, "direction": "bullish",'
-            ' "reason": "It is a buyback"}'
-        )
+        return '{"agrees": false, "score": 28, "direction": "bullish", "reason": "It is a buyback"}'
     return '{"score": 82, "direction": "bearish", "reason": "treasury dilution"}'
 
 

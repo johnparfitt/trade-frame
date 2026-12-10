@@ -29,9 +29,7 @@ UW_CLIENT_API_ID = "100001"
 
 
 class UnusualWhalesClientProtocol(Protocol):
-    def daily_report(
-        self, report_date: date | None = None, limit: int = 25
-    ) -> dict[str, Any]: ...
+    def daily_report(self, report_date: date | None = None, limit: int = 25) -> dict[str, Any]: ...
 
     def gex_levels(self, ticker: str, *, source: str = "oi") -> dict[str, Any]: ...
 
@@ -50,9 +48,7 @@ class UnusualWhalesClient:
         if self._owns_client:
             self._http.close()
 
-    def daily_report(
-        self, report_date: date | None = None, limit: int = 25
-    ) -> dict[str, Any]:
+    def daily_report(self, report_date: date | None = None, limit: int = 25) -> dict[str, Any]:
         """Return UW's daily digest ``data`` object (defaults to last market day)."""
         params: dict[str, Any] = {"limit": limit}
         if report_date is not None:

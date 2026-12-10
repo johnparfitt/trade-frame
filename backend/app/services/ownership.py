@@ -172,9 +172,7 @@ def _classify_form144(root: ElementTree.Element) -> Classification | None:
     for el in root.iter():
         if _local(el.tag) == "planAdoptionDate" and (el.text or "").strip():
             return None
-    amounts = [
-        _shares(_text(el)) for el in root.iter() if _local(el.tag) == "noOfUnitsSold"
-    ]
+    amounts = [_shares(_text(el)) for el in root.iter() if _local(el.tag) == "noOfUnitsSold"]
     reason = _with_shares("Proposed sale (Form 144)", amounts)
     if amounts:
         reason = f"{reason}; not a 10b5-1 plan"

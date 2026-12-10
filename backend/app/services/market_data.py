@@ -14,7 +14,7 @@ from __future__ import annotations
 import threading
 import time
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import yfinance as yf
@@ -141,7 +141,9 @@ def _compute_pct_change(ticker: yf.Ticker, last: float | None, prev: float | Non
     return _pct_change_from_history(ticker)
 
 
-def _compute_range_position(last: float | None, high: float | None, low: float | None) -> float | None:
+def _compute_range_position(
+    last: float | None, high: float | None, low: float | None
+) -> float | None:
     if last and high and low and high > low:
         pct = (last - low) / (high - low) * 100.0
         return round(max(0.0, min(100.0, pct)), 1)
@@ -171,11 +173,11 @@ def _next_earnings(info: dict) -> str | None:
     ts = [c for c in candidates if isinstance(c, (int, float)) and c > 0]
     if not ts:
         return None
-    now = datetime.now(timezone.utc).timestamp()
+    now = datetime.now(UTC).timestamp()
     future = sorted(c for c in ts if c >= now)
     chosen = future[0] if future else max(ts)
     try:
-        return datetime.fromtimestamp(chosen, tz=timezone.utc).date().isoformat()
+        return datetime.fromtimestamp(chosen, tz=UTC).date().isoformat()
     except (OverflowError, OSError, ValueError):
         return None
 
@@ -273,7 +275,7 @@ def _compute_rvol(ticker: yf.Ticker) -> float | None:
         if len(vols) < 2:
             return None
         today_vol = float(vols.iloc[-1])
-        prior = vols.iloc[-(lookback + 1):-1] if len(vols) > lookback else vols.iloc[:-1]
+        prior = vols.iloc[-(lookback + 1) : -1] if len(vols) > lookback else vols.iloc[:-1]
         avg = float(prior.mean())
         if not avg:
             return None

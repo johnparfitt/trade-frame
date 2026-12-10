@@ -61,11 +61,7 @@ class AnthropicClient:
         if model == HAIKU_MODEL:
             kwargs["thinking"] = {"type": "disabled"}
         message = self._client.messages.create(**kwargs)
-        parts = [
-            block.text
-            for block in message.content
-            if getattr(block, "type", None) == "text"
-        ]
+        parts = [block.text for block in message.content if getattr(block, "type", None) == "text"]
         return "\n".join(parts).strip()
 
 

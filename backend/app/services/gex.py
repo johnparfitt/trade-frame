@@ -80,9 +80,7 @@ def levels_from_payload(data: dict) -> GexLevels:
     return GexLevels(gamma_magnet=_as_float(data.get("gamma_magnet")))
 
 
-def get_levels(
-    symbol: str, *, client: UnusualWhalesClientProtocol | None = None
-) -> GexLevels:
+def get_levels(symbol: str, *, client: UnusualWhalesClientProtocol | None = None) -> GexLevels:
     """Return the OI gamma magnet for ``symbol``; empty when unavailable."""
     symbol = symbol.strip().upper()
     cached = _cache_get(symbol)

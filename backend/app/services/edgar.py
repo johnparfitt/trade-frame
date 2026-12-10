@@ -427,9 +427,7 @@ def _build_candidates(
     return tuple(refs)
 
 
-def _build_ownership(
-    filings: list[dict[str, Any]], cik: int, today: date
-) -> tuple[FilingRef, ...]:
+def _build_ownership(filings: list[dict[str, Any]], cik: int, today: date) -> tuple[FilingRef, ...]:
     """Newest-first Form 4 / 144 filings inside the same window.
 
     Capped separately at ``_MAX_OWNERSHIP`` so insider filings cannot crowd

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import date, datetime, timezone
+from datetime import UTC, date, datetime
 
 import pytest
 from fastapi.testclient import TestClient
@@ -165,7 +165,9 @@ def test_run_refresh_uses_configured_tickers_and_skips_massive_list(db_session, 
 
     class RaisingMassive(FakeMassive):
         def common_stock_tickers(self, on_page=None) -> list[str]:
-            raise AssertionError("common_stock_tickers should not run when TF_BREADTH_TICKERS is set")
+            raise AssertionError(
+                "common_stock_tickers should not run when TF_BREADTH_TICKERS is set"
+            )
 
     fake = RaisingMassive(
         tickers=["SHOULD_NOT_USE"],
@@ -258,7 +260,7 @@ def test_run_refresh_fetches_newer_sessions_when_lookback_already_full(db_sessio
 
     from app.db.models import BreadthDay, DailyBar, UniverseTicker
 
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     db.add(UniverseTicker(symbol="AAA", refreshed_at=now))
     for i, session_date in enumerate(seeded):
         db.add(

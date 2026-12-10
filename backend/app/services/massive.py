@@ -35,9 +35,7 @@ class GroupedBar:
 class MassiveClientProtocol(Protocol):
     def grouped_daily(self, session_date: date) -> list[GroupedBar]: ...
 
-    def common_stock_tickers(
-        self, on_page: Callable[[int], None] | None = None
-    ) -> list[str]: ...
+    def common_stock_tickers(self, on_page: Callable[[int], None] | None = None) -> list[str]: ...
 
 
 class MassiveClient:
@@ -82,9 +80,7 @@ class MassiveClient:
                 continue
         return bars
 
-    def common_stock_tickers(
-        self, on_page: Callable[[int], None] | None = None
-    ) -> list[str]:
+    def common_stock_tickers(self, on_page: Callable[[int], None] | None = None) -> list[str]:
         symbols: list[str] = []
         url = f"{BASE_URL}/v3/reference/tickers"
         params: dict[str, Any] | None = {

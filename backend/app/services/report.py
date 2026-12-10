@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 import logging
 from collections.abc import Callable
-from datetime import date, datetime, timezone
+from datetime import UTC, date, datetime
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -137,7 +137,7 @@ def run_generate(
     analysis = analyze_fn(payload)
 
     session_date = _report_date(payload)
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     model = get_settings().llm_model
 
     db.execute(delete(DailyReport).where(DailyReport.session_date == session_date))
