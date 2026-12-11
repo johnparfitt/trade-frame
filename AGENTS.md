@@ -159,6 +159,14 @@ replace that with a manual per-field mapping.
   it). A replacement at or below the minimum leaves the column. One LLM call
   per click, not cached. Editing `significance.md` later re-scores and drops
   the override.
+- Themes pane (`GET /api/themes`) is a fixed four-group ETF board (Market,
+  Sectors, Industries, Countries), not a screener and not editable in the UI.
+  One yfinance history download (`app/services/themes.py`) fills Today / W / M /
+  3M from adjusted daily closes (1, 5, 21, and 63 sessions). The Name column is
+  the short label in `NAMES` (S&P 500, Energy, Japan), not the fund's legal
+  name. The whole board is cached for
+  `TF_SNAPSHOT_CACHE_TTL`. A failed download is not cached. Refresh
+  (`?refresh=true`) drops the cache and downloads again. No scheduler, no key.
 - Daily Market Report (Report pane) uses UW `/api/market/daily-report` analyzed
   by an LLM with the `daily-report.md` prompt. Manual Generate button only (no
   scheduler). Keys from env: `TF_UW_API_KEY`, `TF_ANTHROPIC_API_KEY`; model via

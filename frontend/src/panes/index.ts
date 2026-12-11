@@ -1,6 +1,7 @@
 import type { ComponentType } from "react";
 import BreadthPane from "./breadth";
 import ReportPane from "./report";
+import ThemesPane from "./themes";
 import WatchlistPane from "./watchlist";
 
 export interface Pane {
@@ -14,4 +15,5 @@ export const PANES: Pane[] = [
   { path: "/watchlist", label: "Watchlist", Component: WatchlistPane },
   { path: "/breadth", label: "Breadth", Component: BreadthPane },
   { path: "/report", label: "Report", Component: ReportPane },
+  { path: "/themes", label: "Themes", Component: ThemesPane },
 ];

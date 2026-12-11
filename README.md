@@ -39,7 +39,7 @@ Override via `TF_` env vars or `backend/.env` (gitignored; copy from `backend/.e
 
 - `TF_DATABASE_URL` (default SQLite under `backend/data/`)
 - `TF_RVOL_LOOKBACK_DAYS` (default `20`)
-- `TF_SNAPSHOT_CACHE_TTL` (seconds, default `30`)
+- `TF_SNAPSHOT_CACHE_TTL` (seconds, default `30`; also the cache for the Themes pane — one yfinance history download per miss. Names are fixed short labels, not a quote. Refresh on that pane drops the cache. Themes is not a screener and has no scheduler.)
 - `TF_GEX_CACHE_TTL` (seconds, default `900`; cache for the watchlist Gamma Magnet level — each miss is one Unusual Whales call per symbol)
 - `TF_ANALYST_CACHE_TTL` (seconds, default `3600`; cache for the watchlist Analysts column — upgrades minus downgrades from a fixed analyst list over 60 days; each miss is one Unusual Whales call per symbol). A missing key or a failed lookup stays blank. A pulsing dot marks an upgrade you have not acknowledged. Clicking the number lists the upgrades and downgrades; Mark as read clears the dot. Downgrades change the number and do not light the dot.
 - `TF_SEC_USER_AGENT` (watchlist SEC column; SEC EDGAR requires a descriptive User-Agent with contact info — set this to your own, e.g. `trade-frame/1.0 (you@example.com)`).
@@ -61,4 +61,4 @@ cd backend
 ./.venv/bin/python -m pytest
 ```
 
-pytest covers watchlist CRUD (yfinance mocked) and breadth counts/API (Massive mocked).
+pytest covers watchlist CRUD (yfinance mocked), breadth counts/API (Massive mocked), and the Themes board (yfinance mocked).
