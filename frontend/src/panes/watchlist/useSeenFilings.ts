@@ -4,7 +4,6 @@ import { useCallback, useSyncExternalStore } from "react";
 // copy and write that copy back, so a later click erased earlier marks.
 const SEEN_KEY = "tf.seenFilings";
 const UPGRADES_KEY = "tf.seenUpgrades";
-const DISMISSED_KEY = "tf.dismissedFilings";
 
 function loadStored(key: string): Set<string> {
   try {
@@ -78,7 +77,6 @@ function createIdStore(key: string) {
 
 const seenFilings = createIdStore(SEEN_KEY);
 const seenUpgrades = createIdStore(UPGRADES_KEY);
-const dismissedFilings = createIdStore(DISMISSED_KEY);
 
 export function useSeenFilings() {
   const seen = useSyncExternalStore(seenFilings.subscribe, seenFilings.getSnapshot);
@@ -93,11 +91,4 @@ export function useSeenUpgrades() {
   const isSeen = useCallback((id: string) => seen.has(id), [seen]);
   const markSeenMany = useCallback((ids: string[]) => seenUpgrades.addMany(ids), []);
   return { isSeen, markSeenMany };
-}
-
-export function useDismissedFilings() {
-  const dismissed = useSyncExternalStore(dismissedFilings.subscribe, dismissedFilings.getSnapshot);
-  const isDismissed = useCallback((id: string) => dismissed.has(id), [dismissed]);
-  const dismissMany = useCallback((ids: string[]) => dismissedFilings.addMany(ids), []);
-  return { isDismissed, dismissMany };
 }

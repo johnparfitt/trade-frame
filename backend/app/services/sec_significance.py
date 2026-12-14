@@ -22,7 +22,9 @@ qualifiers is separate (``cluster_brief``) and runs only when asked, as does
 the second read itself (``review_filing``). When that read says the filings
 bear on each other, the next snapshot shows its score instead of the newest
 filing, with no further model call. A new significant filing changes the set
-and the cell falls back. Everything in ``evaluate`` is
+and the cell falls back. A filing the user removes is stored by accession
+in ``sec_dismissed_filings`` and skipped before scoring, so it never returns;
+the stored score row is left in place. Everything in ``evaluate`` is
 resilient: a missing key, disabled scoring, an outage, or an unparseable
 response falls back to a deterministic form/item heuristic, and ``evaluate``
 never raises.
@@ -34,16 +36,18 @@ import hashlib
 import json
 import logging
 import re
+import threading
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime
 from typing import Any
 
 import httpx
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.config import BACKEND_DIR, get_settings
-from app.db.models import SecFilingBrief, SecSignificanceScore
+from app.db.models import SecDismissedFiling, SecFilingBrief, SecSignificanceScore
 from app.db.session import SessionLocal
 from app.services import edgar, llm, ownership
 from app.services.edgar import FilingRef
@@ -173,20 +177,89 @@ EMPTY = SigResult()
 _CACHE_MAX_ENTRIES = 4096
 _cache: BoundedLRU[str, tuple[int, str, str]] = BoundedLRU(_CACHE_MAX_ENTRIES)
 
+# Accessions the user removed. None until the first read, then the SQLite set.
+# A failed read is not stored, so the next snapshot retries.
+_dismissed: frozenset[str] | None = None
+_dismissed_lock = threading.Lock()
+
 
 _session_factory: Callable[[], Session] = SessionLocal
 
 
 def clear_cache() -> None:
-    """Test helper: drop the in-memory per-accession score cache."""
+    """Test helper: drop the in-memory score cache and the dismissed-accession set."""
     _cache.clear()
     ownership.clear_cache()
+    _reset_dismissed()
 
 
 def set_session_factory(factory: Callable[[], Session]) -> None:
     """Point the persisted score store at another database (tests)."""
     global _session_factory
     _session_factory = factory
+    _reset_dismissed()
+
+
+def _reset_dismissed() -> None:
+    global _dismissed
+    with _dismissed_lock:
+        _dismissed = None
+
+
+def _load_dismissed() -> frozenset[str] | None:
+    """Persisted removals, or None when the lookup failed. Never raises."""
+    try:
+        with _session_factory() as db:
+            rows = db.scalars(select(SecDismissedFiling.accession)).all()
+        return frozenset(rows)
+    except Exception as exc:
+        logger.warning("SEC significance: dismissed-filing lookup failed: %s", exc)
+        return None
+
+
+def _dismissed_accessions() -> frozenset[str]:
+    """Accessions to skip. A failed lookup returns empty and is not cached."""
+    global _dismissed
+    with _dismissed_lock:
+        if _dismissed is not None:
+            return _dismissed
+        loaded = _load_dismissed()
+        if loaded is None:
+            return frozenset()
+        _dismissed = loaded
+        return _dismissed
+
+
+def _remember_dismissed(accession: str) -> None:
+    global _dismissed
+    with _dismissed_lock:
+        current = _dismissed if _dismissed is not None else frozenset()
+        _dismissed = current | {accession}
+
+
+def _save_dismissed(accession: str) -> None:
+    """Record ``accession`` as removed. A repeat is a no-op. Raises on a write failure."""
+    try:
+        with _session_factory() as db:
+            if db.get(SecDismissedFiling, accession) is None:
+                db.add(
+                    SecDismissedFiling(
+                        accession=accession,
+                        dismissed_at=datetime.now(UTC),
+                    )
+                )
+                db.commit()
+    except Exception as exc:
+        logger.warning("SEC significance: dismissing %s failed: %s", accession, exc)
+        raise
+    _remember_dismissed(accession)
+
+
+def _without_dismissed(filings: Sequence[FilingRef]) -> tuple[FilingRef, ...]:
+    dismissed = _dismissed_accessions()
+    if not dismissed:
+        return tuple(filings)
+    return tuple(filing for filing in filings if filing.accession not in dismissed)
 
 
 def _prompt_key() -> str | None:
@@ -384,6 +457,7 @@ def _collect(
     threshold = settings.sec_significance_min
     today = date.today()
     recent_days = settings.sec_significance_recent_days
+    candidates = _without_dismissed(candidates)
 
     owned: httpx.Client | None = None
     active = session
@@ -476,6 +550,7 @@ def _collect_ownership(
     A definite non-match is remembered by accession. A transient document
     failure is not, so the next snapshot retries that filing.
     """
+    candidates = _without_dismissed(candidates)
     if not candidates:
         return ()
     settings = get_settings()
@@ -767,21 +842,68 @@ def _will_show(score: int) -> bool:
     return score > get_settings().sec_significance_min
 
 
-def _candidate_for_url(symbol: str, url: str, *, session: Any) -> FilingRef:
-    """The in-window candidate whose index URL is ``url``."""
-    info = edgar.get_filings(symbol, session=session)
+def _in_window(filings: Sequence[FilingRef]) -> tuple[FilingRef, ...]:
+    """Newest-first filings still inside the recency window."""
     settings = get_settings()
     today = date.today()
-    for cand in info.candidates:
+    kept: list[FilingRef] = []
+    for cand in filings:
         try:
             age = (today - date.fromisoformat(cand.date)).days
         except (TypeError, ValueError):
             continue
         if age > settings.sec_significance_recent_days:
             break
-        if cand.url == url:
-            return cand
+        kept.append(cand)
+    return tuple(kept)
+
+
+def _candidate_for_url(symbol: str, url: str, *, session: Any) -> FilingRef:
+    """The in-window candidate whose index URL is ``url``.
+
+    A removed filing is not a candidate, so review and apply miss it.
+    """
+    info = edgar.get_filings(symbol, session=session)
+    dismissed = _dismissed_accessions()
+    for cand in _in_window(info.candidates):
+        if cand.accession in dismissed or cand.url != url:
+            continue
+        return cand
     raise FilingNotFound(url)
+
+
+def remove_filing(symbol: str, url: str, *, session: Any = None) -> None:
+    """Permanently drop the in-window filing at ``url`` from the SEC cell.
+
+    Raises ``FilingNotFound`` when ``url`` is not a current candidate or
+    ownership filing. A repeat remove is a no-op. The score row is kept.
+    """
+    symbol = symbol.strip().upper()
+    owned: httpx.Client | None = None
+    active = session
+    if active is None:
+        owned = httpx.Client(timeout=30.0)
+        active = owned
+    try:
+        info = edgar.get_filings(symbol, session=active)
+        match = next(
+            (
+                cand
+                for cand in (*_in_window(info.candidates), *_in_window(info.ownership))
+                if cand.url == url
+            ),
+            None,
+        )
+        if match is None:
+            raise FilingNotFound(url)
+        _save_dismissed(match.accession)
+    finally:
+        if owned is not None:
+            owned.close()
+
+    from app.services import market_data
+
+    market_data.drop_snapshot(symbol)
 
 
 def _parse_review(text: str) -> tuple[bool, int, str, str] | None:

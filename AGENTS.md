@@ -136,9 +136,12 @@ replace that with a manual per-field mapping.
   the list and does not call the model. Opening one filing in that list marks
   only that filing. The list's Mark as read button, and a successful "Analyze
   together", mark every filing in the cell seen. The score stays and the dot
-  goes away. Remove hides every filing URL in the cell (`localStorage`); the
-  column stays blank until a new filing URL arrives, and that blank sorts with
-  the other empty cells. The stored score is not deleted. "Analyze
+  goes away. Remove on one filing stores its accession in `sec_dismissed_filings`
+  and drops that filing from the cell for good. The stored score is not deleted.
+  Removing one of several leaves the rest, and the cell score becomes the newest
+  one left; removing the last one blanks the cell. A later filing that was not
+  removed still shows. The popup lists every filing, including under a combined
+  read, and each has its own Remove. "Analyze
   together" is a separate
   `POST /api/watchlist/{symbol}/sec-brief` — it is not part of a watchlist
   refresh. That call reads the filings together (`prompts/sec/cluster.md`,
@@ -147,11 +150,12 @@ replace that with a manual per-field mapping.
   so the same set is not analyzed again. A failed or unparseable LLM call is not
   stored. When the filings bear on each other, that same call also returns one
   score, one direction, and the paragraph. The cell then shows that score, and
-  the popup shows that single result instead of the scored filings. A refresh
-  reads the stored brief and does not call the model again. A new significant
-  filing changes the set, so the cell falls back to the newest filing until
-  the set is analyzed again. When the filings do not bear on each other, the
-  list stays and the cell score does not change. "Review" on one filing
+  the popup shows that paragraph above the filings, each of which can be removed.
+  A refresh reads the stored brief and does not call the model again. A new
+  significant filing, or removing one filing, changes the set, so the cell falls
+  back to the newest filing until the set is analyzed again. When the filings
+  do not bear on each other, the list stays and the cell score does not change.
+  "Review" on one filing
   (`POST /api/watchlist/{symbol}/sec-review`, prompt `prompts/sec/review.md`,
   the same document cap as the first score) asks a second model whether it
   agrees. That reply is not stored. Confirming replaces the accession's row

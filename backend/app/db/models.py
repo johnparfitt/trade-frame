@@ -78,6 +78,19 @@ class SecSignificanceScore(Base):
     scored_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
 
+class SecDismissedFiling(Base):
+    """A filing the user removed. Skipped whenever the SEC cell is built.
+
+    The significance score row is left in place. The accession stays here, so
+    the filing does not return when a newer one arrives.
+    """
+
+    __tablename__ = "sec_dismissed_filings"
+
+    accession: Mapped[str] = mapped_column(String(30), primary_key=True)
+    dismissed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
 class SecFilingBrief(Base):
     """Combined LLM read of one set of significant filings.
 

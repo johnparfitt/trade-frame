@@ -1,8 +1,9 @@
 """HTTP routes for the Watchlist pane (``/api/watchlist``).
 
 Lists enriched rows, adds/removes symbols, and exposes the on-demand SEC
-filing actions (combined "Analyze together" brief, single-filing "Review", and
-applying a confirmed review). Row enrichment lives in
+filing actions (combined "Analyze together" brief, single-filing "Review",
+applying a confirmed review, and permanently removing one filing). Row
+enrichment lives in
 ``app.services.watchlist``/``market_data``; the SEC actions in
 ``app.services.sec_significance``. None of these endpoints run on a schedule.
 """
@@ -115,6 +116,18 @@ def apply_sec_review(symbol: str, payload: SecScoreOverride) -> SecScoreApplied:
         reason=applied.reason,
         will_show=applied.will_show,
     )
+
+
+@router.post("/{symbol}/sec-filings/remove", status_code=status.HTTP_204_NO_CONTENT)
+def remove_sec_filing(symbol: str, payload: SecReviewRequest) -> None:
+    """Drop one filing from the SEC cell for good. A repeat is a no-op."""
+    try:
+        sec_significance.remove_filing(symbol, payload.url)
+    except sec_significance.FilingNotFound:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="That filing is not in the current window.",
+        ) from None
 
 
 @router.delete("/{symbol}", status_code=status.HTTP_204_NO_CONTENT)

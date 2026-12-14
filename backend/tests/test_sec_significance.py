@@ -7,8 +7,9 @@ from datetime import date, timedelta
 import httpx
 import pytest
 
+from app.db.models import SecDismissedFiling, SecSignificanceScore
 from app.services import edgar, ownership, sec_significance
-from app.services.edgar import FilingRef
+from app.services.edgar import FilingInfo, FilingRef
 
 
 @pytest.fixture(autouse=True)
@@ -640,3 +641,71 @@ def test_parse_llm_json_handles_fences_and_direction():
         '{"score": 72, "direction": "sideways", "reason": "x"}'
     ) == (72, "neutral", "x")
     assert sec_significance._parse_llm_json("no json here") is None
+
+
+def _scored_text(prompt: str) -> str:
+    if "newest offering" in prompt:
+        return '{"score": 90, "direction": "bearish", "reason": "newest"}'
+    if "middle shelf" in prompt:
+        return '{"score": 80, "direction": "bearish", "reason": "middle"}'
+    return '{"score": 70, "direction": "bearish", "reason": "oldest"}'
+
+
+def test_remove_one_of_three_changes_the_headline_and_stays_gone(monkeypatch, significance_store):
+    newest = _ref("8-K", _recent(1), "new", doc="http://new")
+    middle = _ref("8-K", _recent(2), "mid", doc="http://mid")
+    oldest = _ref("8-K", _recent(3), "old", doc="http://old")
+    filings = [newest, middle, oldest]
+    session = _DocSession(
+        {
+            "http://new": "newest offering",
+            "http://mid": "middle shelf",
+            "http://old": "oldest registration",
+        }
+    )
+    llm = _FakeLLM(_scored_text)
+    info = FilingInfo(ok=True, found=True, candidates=tuple(filings), cik=1)
+    monkeypatch.setattr(sec_significance.edgar, "get_filings", lambda symbol, session=None: info)
+
+    first = sec_significance.evaluate("T", filings, session=session, llm_client=llm)
+    assert first.score == 90
+    assert [filing.url for filing in first.filings] == [newest.url, middle.url, oldest.url]
+    assert len(llm.calls) == 3
+
+    sec_significance.remove_filing("T", newest.url, session=session)
+    sec_significance.remove_filing("T", newest.url, session=session)
+    kept = sec_significance.evaluate("T", filings, session=session, llm_client=llm)
+    assert kept.score == 80
+    assert [filing.url for filing in kept.filings] == [middle.url, oldest.url]
+    assert len(llm.calls) == 3
+
+    with significance_store() as db:
+        assert db.get(SecSignificanceScore, "new") is not None
+        assert db.get(SecDismissedFiling, "new") is not None
+        assert db.get(SecDismissedFiling, "mid") is None
+
+    sec_significance.clear_cache()
+    later = sec_significance.evaluate("T", filings, session=session, llm_client=llm)
+    assert later.score == 80
+    assert newest.url not in [filing.url for filing in later.filings]
+    assert len(llm.calls) == 3
+
+    sec_significance.remove_filing("T", middle.url, session=session)
+    sec_significance.remove_filing("T", oldest.url, session=session)
+    assert (
+        sec_significance.evaluate("T", filings, session=session, llm_client=llm)
+        is sec_significance.EMPTY
+    )
+
+
+def test_remove_skips_an_ownership_filing_before_fetch(monkeypatch):
+    cand = _ref("4", _recent(0), "buy", doc="http://buy")
+    session = _DocSession({"http://buy": _form4(_txn("P", "12000", "0"))})
+    info = FilingInfo(ok=True, found=True, ownership=(cand,), cik=1)
+    monkeypatch.setattr(sec_significance.edgar, "get_filings", lambda symbol, session=None: info)
+
+    sec_significance.remove_filing("T", cand.url, session=session)
+    res = sec_significance.evaluate("T", [], session=session, ownership_filings=[cand])
+
+    assert res is sec_significance.EMPTY
+    assert session.gets == []

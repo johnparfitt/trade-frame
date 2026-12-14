@@ -114,6 +114,16 @@ export async function applySecReview(
   );
 }
 
+export async function removeSecFiling(symbol: string, url: string): Promise<void> {
+  return handle(
+    await fetch(`/api/watchlist/${encodeURIComponent(symbol)}/sec-filings/remove`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ url }),
+    }),
+  );
+}
+
 export async function removeSymbol(symbol: string): Promise<void> {
   return handle(
     await fetch(`/api/watchlist/${encodeURIComponent(symbol)}`, {

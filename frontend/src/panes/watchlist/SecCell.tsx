@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import {
   applySecReview,
+  removeSecFiling,
   secBrief,
   secReview,
   type SecBrief,
@@ -11,12 +12,10 @@ import {
   type WatchlistRow,
 } from "../../api";
 import { significanceClass } from "./format";
-import { isSecRemoved } from "./sort";
 import { usePopover, popoverStyle } from "./usePopover";
-import { useDismissedFilings, useSeenFilings } from "./useSeenFilings";
+import { useSeenFilings } from "./useSeenFilings";
 
 const RECENT_DAYS = 7;
-const OWNERSHIP_FORMS = new Set(["4", "4/A", "144", "144/A"]);
 
 function daysSinceFiling(iso: string | null): number | null {
   if (!iso) return null;
@@ -36,25 +35,17 @@ function daysSinceFiling(iso: string | null): number | null {
 // together reads the scored filings as a set. When they bear on each other,
 // the cell and this popup show that one score and paragraph instead of the
 // scored filings. Mark as read (and a successful Analyze together) marks every
-// filing in the cell seen and removes the dot. Remove hides those filings
-// from the column until a new one arrives.
+// filing in the cell seen and removes the dot. Remove drops that one filing
+// for good; the rest stay, and the cell blanks when none remain.
 export function SecCell({ row }: { row: WatchlistRow }) {
   const { isSeen, markSeen, markSeenMany } = useSeenFilings();
-  const { isDismissed, dismissMany } = useDismissedFilings();
   const filings = row.sec_filings ?? [];
   if (row.sec_significance == null || !row.sec_filing_url) return <>—</>;
 
   const listed = filings.length > 0 ? filings : [loneFiling(row)];
-  if (isSecRemoved(row, isDismissed)) {
-    return <span className="text-slate-500">—</span>;
-  }
 
   function markRowRead() {
     markSeenMany([row.sec_filing_url!, ...listed.map((filing) => filing.url)]);
-  }
-
-  function removeFilings() {
-    dismissMany([row.sec_filing_url!, ...listed.map((filing) => filing.url)]);
   }
 
   const alerting = listed.some((filing) => {
@@ -75,7 +66,6 @@ export function SecCell({ row }: { row: WatchlistRow }) {
       adornment={dot}
       markSeen={markSeen}
       markRowRead={markRowRead}
-      onRemove={removeFilings}
     />
   );
 }
@@ -88,7 +78,6 @@ function SecFilingsMenu({
   adornment,
   markSeen,
   markRowRead,
-  onRemove,
 }: {
   row: WatchlistRow;
   filings: SecFiling[];
@@ -97,7 +86,6 @@ function SecFilingsMenu({
   adornment?: ReactNode;
   markSeen: (id: string) => void;
   markRowRead: () => void;
-  onRemove: () => void;
 }) {
   const { open, setOpen, pos, buttonRef, panelRef, toggle: openToggle } = usePopover(320);
   const [tip, setTip] = useState<{ x: number; y: number } | null>(null);
@@ -105,6 +93,7 @@ function SecFilingsMenu({
   const [brief, setBrief] = useState<SecBrief | null>(null);
   const [briefError, setBriefError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [removingUrl, setRemovingUrl] = useState<string | null>(null);
   const colorClass = significanceClass(row.sec_significance_direction, score);
   const noteLines = (note ?? "").split("\n").filter(Boolean);
 
@@ -124,7 +113,21 @@ function SecFilingsMenu({
     : row.sec_combined_text
       ? { text: row.sec_combined_text, score, direction: row.sec_significance_direction }
       : null;
-  const shown = combined ? filings.filter((filing) => OWNERSHIP_FORMS.has(filing.form)) : filings;
+
+  async function removeFiling(url: string) {
+    if (removingUrl) return;
+    setRemovingUrl(url);
+    setBriefError(null);
+    try {
+      await removeSecFiling(row.symbol, url);
+      setBrief(null);
+      await queryClient.invalidateQueries({ queryKey: ["watchlist"] });
+    } catch (err) {
+      setBriefError(err instanceof Error ? err.message : "Remove failed");
+    } finally {
+      setRemovingUrl(null);
+    }
+  }
 
   async function analyze() {
     setBusy(true);
@@ -208,13 +211,13 @@ function SecFilingsMenu({
                   Significant filings, 30 days
                 </div>
               )}
-              {shown.length > 0 && (
+              {filings.length > 0 && (
                 <>
                   {combined && (
-                    <div className="mb-1 mt-3 font-semibold text-slate-200">Insider filings</div>
+                    <div className="mb-1 mt-3 font-semibold text-slate-200">Filings</div>
                   )}
                   <ul className="space-y-2">
-                    {shown.map((filing) => (
+                    {filings.map((filing) => (
                       <li key={filing.url}>
                         <a
                           href={filing.url}
@@ -232,6 +235,16 @@ function SecFilingsMenu({
                           </span>
                         </a>
                         <div className="text-slate-300">{filing.reason}</div>
+                        <div className="mt-1 flex flex-wrap gap-2">
+                          <button
+                            type="button"
+                            className="rounded border border-rose-900 px-2 py-1 text-rose-300 hover:bg-slate-800 disabled:opacity-50"
+                            disabled={removingUrl !== null}
+                            onClick={() => removeFiling(filing.url)}
+                          >
+                            {removingUrl === filing.url ? "Removing…" : "Remove"}
+                          </button>
+                        </div>
                         <FilingReview symbol={row.symbol} filing={filing} />
                       </li>
                     ))}
@@ -265,18 +278,6 @@ function SecFilingsMenu({
                 }}
               >
                 Mark as read
-              </button>
-              <button
-                type="button"
-                className="rounded border border-rose-900 px-2 py-1 text-rose-300 hover:bg-slate-800"
-                onMouseDown={(event) => {
-                  event.preventDefault();
-                  event.stopPropagation();
-                  onRemove();
-                  setOpen(false);
-                }}
-              >
-                Remove
               </button>
               {briefError && <p className="w-full text-amber-400">{briefError}</p>}
             </div>

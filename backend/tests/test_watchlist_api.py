@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import threading
 import time
+from dataclasses import replace
 from datetime import date, timedelta
 
 import pytest
@@ -11,7 +12,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import sessionmaker
 
-from app.db.models import SecFilingBrief, SecSignificanceScore
+from app.db.models import SecDismissedFiling, SecFilingBrief, SecSignificanceScore
 from app.db.session import Base, get_db
 from app.main import app
 from app.services import edgar, llm, market_data, sec_significance
@@ -444,3 +445,91 @@ def test_sec_review_failure_leaves_the_score(client, monkeypatch, significance_s
     rows = _score_rows(significance_store)
     assert len(rows) == 1
     assert rows[0].score == 82
+
+
+def _snapshot_from_lookup(symbol: str) -> SymbolSnapshot:
+    """Watchlist row source that honors the snapshot cache and the live SEC cell."""
+    cached = market_data._cache_get(symbol)
+    if cached is not None:
+        return cached
+    sig = sec_significance.lookup(symbol)
+    built = replace(
+        _snapshot(symbol),
+        sec_filing_url=sig.url,
+        sec_filing_form=sig.form,
+        sec_filing_date=sig.date,
+        sec_significance=sig.score,
+        sec_significance_note=sig.note,
+        sec_significance_direction=sig.direction,
+        sec_filings=sig.filings,
+        sec_combined_text=sig.combined_text,
+    )
+    market_data._cache_put(symbol, built)
+    return built
+
+
+def test_remove_sec_filing_drops_it_from_the_row(client, monkeypatch, significance_store):
+    calls: list[str] = []
+
+    def run(prompt: str, *, model=None, client=None) -> str:  # noqa: ARG001
+        calls.append(prompt)
+        if "Filing 1" in prompt:
+            return (
+                '{"related": true, "score": 74, "direction": "bearish",'
+                ' "text": "They belong together."}'
+            )
+        if "http://d1" in prompt:
+            return '{"score": 90, "direction": "bearish", "reason": "newest"}'
+        if "http://d2" in prompt:
+            return '{"score": 80, "direction": "bearish", "reason": "middle"}'
+        return '{"score": 70, "direction": "bearish", "reason": "oldest"}'
+
+    info = _filing_info(
+        ("acc-a", 1, "http://d1"),
+        ("acc-b", 2, "http://d2"),
+        ("acc-c", 3, "http://d3"),
+    )
+    _patch_filings(monkeypatch, info, run)
+    monkeypatch.setattr("app.services.market_data.get_snapshot", _snapshot_from_lookup)
+    market_data.drop_snapshot("AAPL")
+    client.post("/api/watchlist", json={"symbol": "AAPL"})
+    url = info.candidates[0].url
+
+    before = client.get("/api/watchlist").json()[0]
+    assert before["sec_significance"] == 90
+    assert len(before["sec_filings"]) == 3
+
+    brief = client.post("/api/watchlist/AAPL/sec-brief")
+    assert brief.status_code == 200
+    combined = client.get("/api/watchlist").json()[0]
+    assert combined["sec_significance"] == 74
+    assert combined["sec_combined_text"] == "They belong together."
+
+    removed = client.post("/api/watchlist/AAPL/sec-filings/remove", json={"url": url})
+    assert removed.status_code == 204
+    again = client.post("/api/watchlist/AAPL/sec-filings/remove", json={"url": url})
+    assert again.status_code == 204
+
+    row = client.get("/api/watchlist").json()[0]
+    assert row["sec_significance"] == 80
+    assert row["sec_combined_text"] is None
+    assert [filing["url"] for filing in row["sec_filings"]] == [
+        info.candidates[1].url,
+        info.candidates[2].url,
+    ]
+    with significance_store() as db:
+        assert db.get(SecSignificanceScore, "acc-a") is not None
+        assert db.get(SecDismissedFiling, "acc-a") is not None
+
+    again_brief = client.post("/api/watchlist/AAPL/sec-brief")
+    assert again_brief.status_code == 200
+    assert "http://d1" not in calls[-1]
+    assert "http://d2" in calls[-1]
+
+    review = client.post("/api/watchlist/AAPL/sec-review", json={"url": url})
+    assert review.status_code == 404
+    missing = client.post(
+        "/api/watchlist/AAPL/sec-filings/remove",
+        json={"url": "https://www.sec.gov/missing-index.htm"},
+    )
+    assert missing.status_code == 404
