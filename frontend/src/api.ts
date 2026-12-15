@@ -25,11 +25,15 @@ export interface SecReview {
   will_show: boolean;
 }
 
-export interface SecScoreApplied {
-  score: number;
-  direction: string;
-  reason: string;
-  will_show: boolean;
+export interface SecCellState {
+  sec_filing_url: string | null;
+  sec_filing_form: string | null;
+  sec_filing_date: string | null;
+  sec_significance: number | null;
+  sec_significance_note: string | null;
+  sec_significance_direction: string | null;
+  sec_filings: SecFiling[];
+  sec_combined_text: string | null;
 }
 
 export interface AnalystAction {
@@ -104,7 +108,7 @@ export async function secReview(symbol: string, url: string): Promise<SecReview>
 export async function applySecReview(
   symbol: string,
   review: { url: string; score: number; direction: string; reason: string },
-): Promise<SecScoreApplied> {
+): Promise<SecCellState> {
   return handle(
     await fetch(`/api/watchlist/${encodeURIComponent(symbol)}/sec-review/apply`, {
       method: "POST",
@@ -114,12 +118,22 @@ export async function applySecReview(
   );
 }
 
-export async function removeSecFiling(symbol: string, url: string): Promise<void> {
+export async function removeSecFiling(symbol: string, url: string): Promise<SecCellState> {
   return handle(
     await fetch(`/api/watchlist/${encodeURIComponent(symbol)}/sec-filings/remove`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ url }),
+    }),
+  );
+}
+
+export async function removeAllSecFilings(symbol: string, urls: string[]): Promise<SecCellState> {
+  return handle(
+    await fetch(`/api/watchlist/${encodeURIComponent(symbol)}/sec-filings/remove-all`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ urls }),
     }),
   );
 }

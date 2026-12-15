@@ -5,6 +5,10 @@ download covers the whole universe; returns are computed from adjusted daily
 closes. Display names are the short labels in ``NAMES``, not the fund's legal
 name. This is a fixed list, not a screener, and nothing is scheduled. A failed
 price download is not cached, so the next read retries.
+
+yfinance is touched only by ``_download_closes`` and ``extract_closes``. They
+return ``dict[symbol -> list[(date, close)]]``. A provider swap replaces those
+two; ``period_returns`` and ``_board_from_closes`` do not call yfinance.
 """
 
 from __future__ import annotations
@@ -352,11 +356,16 @@ def period_returns(bars: list[tuple[date, float]]) -> dict[str, float | None]:
     }
 
 
+# yfinance adapter. The only yfinance use in this module. Contract is
+# ``dict[symbol -> list[(date, close)]]``; a provider swap replaces these two.
+
+
 def extract_closes(frame: pd.DataFrame | None) -> dict[str, list[tuple[date, float]]]:
-    """Pull a Close series per ticker out of a ``yf.download`` frame.
+    """Turn a downloaded frame into ``dict[symbol -> list[(date, close)]]``.
 
     Accepts either column order: ``(ticker, field)`` from ``group_by="ticker"``
-    or ``(field, ticker)`` from ``group_by="column"``.
+    or ``(field, ticker)`` from ``group_by="column"``. Parser half of the
+    yfinance adapter; ``_download_closes`` is the fetch.
     """
     if frame is None or frame.empty or not isinstance(frame.columns, pd.MultiIndex):
         return {}
@@ -371,6 +380,20 @@ def extract_closes(frame: pd.DataFrame | None) -> dict[str, list[tuple[date, flo
             continue
         out[str(ticker).upper()] = _bars(block["Close"])
     return out
+
+
+def _download_closes(symbols: list[str]) -> dict[str, list[tuple[date, float]]]:
+    """One year of adjusted closes. The only ``yf.download`` in this module."""
+    frame = yf.download(
+        symbols,
+        period="1y",
+        interval="1d",
+        auto_adjust=True,
+        group_by="ticker",
+        threads=True,
+        progress=False,
+    )
+    return extract_closes(frame)
 
 
 def get_board(*, refresh: bool = False) -> tuple[ThemeGroup, ...]:
@@ -413,19 +436,6 @@ def _board_from_closes(closes: dict[str, list[tuple[date, float]]]) -> tuple[The
             rows.append(ThemeRow(symbol=symbol, name=NAMES.get(symbol), **values))
         groups.append(ThemeGroup(id=group.id, label=group.label, rows=tuple(rows)))
     return tuple(groups)
-
-
-def _download_closes(symbols: list[str]) -> dict[str, list[tuple[date, float]]]:
-    frame = yf.download(
-        symbols,
-        period="1y",
-        interval="1d",
-        auto_adjust=True,
-        group_by="ticker",
-        threads=True,
-        progress=False,
-    )
-    return extract_closes(frame)
 
 
 def _cache_get() -> tuple[ThemeGroup, ...] | None:

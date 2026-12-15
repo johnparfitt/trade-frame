@@ -1,12 +1,20 @@
-import { useState, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useState,
+  type MouseEvent as ReactMouseEvent,
+  type ReactNode,
+} from "react";
 import { createPortal } from "react-dom";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import {
   applySecReview,
+  removeAllSecFilings,
   removeSecFiling,
   secBrief,
   secReview,
   type SecBrief,
+  type SecCellState,
   type SecFiling,
   type SecReview,
   type WatchlistRow,
@@ -26,6 +34,14 @@ function daysSinceFiling(iso: string | null): number | null {
   const now = new Date();
   const todayMidnight = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
   return Math.round((todayMidnight - filed) / 86_400_000);
+}
+
+// Patch just one symbol's SEC fields into the cached watchlist after a SEC
+// action, so the cell updates instantly without a full refetch (no yfinance/UW).
+function patchSecCell(queryClient: QueryClient, symbol: string, cell: SecCellState) {
+  queryClient.setQueryData<WatchlistRow[]>(["watchlist"], (rows) =>
+    rows?.map((row) => (row.symbol === symbol ? { ...row, ...cell } : row)),
+  );
 }
 
 // SEC cell: blank unless a filing cleared the significance bar. Shows the newest
@@ -94,8 +110,25 @@ function SecFilingsMenu({
   const [briefError, setBriefError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [removingUrl, setRemovingUrl] = useState<string | null>(null);
+  const [confirmAll, setConfirmAll] = useState(false);
+  const [removingAll, setRemovingAll] = useState(false);
   const colorClass = significanceClass(row.sec_significance_direction, score);
   const noteLines = (note ?? "").split("\n").filter(Boolean);
+
+  // Review results live here, above the popover panel, so clicking out of the
+  // popup no longer discards a completed review (which would cost another LLM
+  // call to recover). Drop any remembered review whose filing is gone.
+  const reviews = useFilingReviews(row.symbol);
+  const urlsKey = filings.map((filing) => filing.url).join("\n");
+  const { retain } = reviews;
+  useEffect(() => {
+    retain(urlsKey ? urlsKey.split("\n") : []);
+  }, [urlsKey, retain]);
+
+  // Reset the two-step "Remove all" confirm whenever the popup closes.
+  useEffect(() => {
+    if (!open) setConfirmAll(false);
+  }, [open]);
 
   function showTip(event: ReactMouseEvent<HTMLButtonElement>) {
     if (open) return;
@@ -119,9 +152,9 @@ function SecFilingsMenu({
     setRemovingUrl(url);
     setBriefError(null);
     try {
-      await removeSecFiling(row.symbol, url);
+      const cell = await removeSecFiling(row.symbol, url);
       setBrief(null);
-      await queryClient.invalidateQueries({ queryKey: ["watchlist"] });
+      patchSecCell(queryClient, row.symbol, cell);
     } catch (err) {
       setBriefError(err instanceof Error ? err.message : "Remove failed");
     } finally {
@@ -143,6 +176,25 @@ function SecFilingsMenu({
       setBriefError(err instanceof Error ? err.message : "Analysis failed");
     } finally {
       setBusy(false);
+    }
+  }
+
+  async function removeAll() {
+    if (removingAll || removingUrl) return;
+    setRemovingAll(true);
+    setBriefError(null);
+    try {
+      const cell = await removeAllSecFilings(
+        row.symbol,
+        filings.map((filing) => filing.url),
+      );
+      setConfirmAll(false);
+      setOpen(false);
+      patchSecCell(queryClient, row.symbol, cell);
+    } catch (err) {
+      setBriefError(err instanceof Error ? err.message : "Remove failed");
+    } finally {
+      setRemovingAll(false);
     }
   }
 
@@ -239,13 +291,18 @@ function SecFilingsMenu({
                           <button
                             type="button"
                             className="rounded border border-rose-900 px-2 py-1 text-rose-300 hover:bg-slate-800 disabled:opacity-50"
-                            disabled={removingUrl !== null}
+                            disabled={removingUrl !== null || removingAll}
                             onClick={() => removeFiling(filing.url)}
                           >
                             {removingUrl === filing.url ? "Removing…" : "Remove"}
                           </button>
                         </div>
-                        <FilingReview symbol={row.symbol} filing={filing} />
+                        <FilingReview
+                          entry={reviews.entries[filing.url]}
+                          onRun={() => reviews.run(filing.url)}
+                          onApply={() => reviews.apply(filing.url)}
+                          onKeep={() => reviews.keep(filing.url)}
+                        />
                       </li>
                     ))}
                   </ul>
@@ -279,6 +336,18 @@ function SecFilingsMenu({
               >
                 Mark as read
               </button>
+              {filings.length > 1 && (
+                <button
+                  type="button"
+                  className={`rounded border px-2 py-1 hover:bg-slate-800 disabled:opacity-50 ${
+                    confirmAll ? "border-rose-900 text-rose-300" : "border-slate-600 text-slate-200"
+                  }`}
+                  disabled={removingAll || removingUrl !== null}
+                  onClick={() => (confirmAll ? removeAll() : setConfirmAll(true))}
+                >
+                  {removingAll ? "Removing…" : confirmAll ? "Confirm remove all" : "Remove all"}
+                </button>
+              )}
               {briefError && <p className="w-full text-amber-400">{briefError}</p>}
             </div>
           </div>,
@@ -299,61 +368,96 @@ function loneFiling(row: WatchlistRow): SecFiling {
   };
 }
 
-function useFilingReview(symbol: string, url: string) {
-  const queryClient = useQueryClient();
-  const [review, setReview] = useState<SecReview | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [applying, setApplying] = useState(false);
+interface ReviewEntry {
+  review: SecReview | null;
+  error: string | null;
+  busy: boolean;
+  applying: boolean;
+}
 
-  async function run() {
-    if (busy) return;
-    setBusy(true);
-    setError(null);
-    setReview(null);
+const EMPTY_ENTRY: ReviewEntry = { review: null, error: null, busy: false, applying: false };
+
+// Per-filing second-read state keyed by filing URL. Lifted into SecFilingsMenu
+// (which stays mounted) so a completed review survives the popup closing and
+// reopening, with no repeat LLM call. `retain` drops entries whose filing is
+// gone (removed, or no longer in the refreshed row).
+function useFilingReviews(symbol: string) {
+  const queryClient = useQueryClient();
+  const [entries, setEntries] = useState<Record<string, ReviewEntry>>({});
+
+  function patch(url: string, next: Partial<ReviewEntry>) {
+    setEntries((prev) => ({ ...prev, [url]: { ...(prev[url] ?? EMPTY_ENTRY), ...next } }));
+  }
+
+  function clear(url: string) {
+    setEntries((prev) => {
+      if (!(url in prev)) return prev;
+      const next = { ...prev };
+      delete next[url];
+      return next;
+    });
+  }
+
+  async function run(url: string) {
+    if (entries[url]?.busy) return;
+    patch(url, { busy: true, error: null, review: null });
     try {
-      setReview(await secReview(symbol, url));
+      const review = await secReview(symbol, url);
+      patch(url, { review, busy: false });
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Review failed");
-    } finally {
-      setBusy(false);
+      patch(url, { error: err instanceof Error ? err.message : "Review failed", busy: false });
     }
   }
 
-  async function apply() {
+  async function apply(url: string) {
+    const review = entries[url]?.review;
     if (!review) return;
-    setApplying(true);
-    setError(null);
+    patch(url, { applying: true, error: null });
     try {
-      await applySecReview(symbol, {
+      const cell = await applySecReview(symbol, {
         url,
         score: review.score,
         direction: review.direction,
         reason: review.reason,
       });
-      await queryClient.invalidateQueries({ queryKey: ["watchlist"] });
+      patchSecCell(queryClient, symbol, cell);
+      clear(url);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not replace the score");
-      setApplying(false);
+      patch(url, {
+        error: err instanceof Error ? err.message : "Could not replace the score",
+        applying: false,
+      });
     }
   }
 
-  return {
-    review,
-    error,
-    busy,
-    applying,
-    run,
-    apply,
-    keep() {
-      setReview(null);
-      setError(null);
-    },
-  };
+  function keep(url: string) {
+    clear(url);
+  }
+
+  const retain = useCallback((urls: string[]) => {
+    setEntries((prev) => {
+      const allowed = new Set(urls);
+      const kept = Object.entries(prev).filter(([url]) => allowed.has(url));
+      if (kept.length === Object.keys(prev).length) return prev;
+      return Object.fromEntries(kept);
+    });
+  }, []);
+
+  return { entries, run, apply, keep, retain };
 }
 
-function FilingReviewState({ state }: { state: ReturnType<typeof useFilingReview> }) {
-  const { review, error, busy, applying } = state;
+function FilingReviewState({
+  entry,
+  onRun,
+  onApply,
+  onKeep,
+}: {
+  entry: ReviewEntry;
+  onRun: () => void;
+  onApply: () => void;
+  onKeep: () => void;
+}) {
+  const { review, error, busy, applying } = entry;
   if (review) {
     return (
       <div className="mt-1 space-y-1">
@@ -374,7 +478,7 @@ function FilingReviewState({ state }: { state: ReturnType<typeof useFilingReview
             type="button"
             className="rounded border border-slate-600 px-2 py-1 text-slate-200 hover:bg-slate-800 disabled:opacity-50"
             disabled={applying}
-            onClick={state.apply}
+            onClick={onApply}
           >
             {applying ? "Replacing…" : "Replace"}
           </button>
@@ -382,7 +486,7 @@ function FilingReviewState({ state }: { state: ReturnType<typeof useFilingReview
             type="button"
             className="rounded border border-slate-600 px-2 py-1 text-slate-200 hover:bg-slate-800 disabled:opacity-50"
             disabled={applying}
-            onClick={state.keep}
+            onClick={onKeep}
           >
             Keep current
           </button>
@@ -400,7 +504,7 @@ function FilingReviewState({ state }: { state: ReturnType<typeof useFilingReview
         <button
           type="button"
           className="mt-1 rounded border border-slate-600 px-2 py-1 text-slate-200 hover:bg-slate-800"
-          onClick={state.run}
+          onClick={onRun}
         >
           Try again
         </button>
@@ -409,17 +513,26 @@ function FilingReviewState({ state }: { state: ReturnType<typeof useFilingReview
   );
 }
 
-function FilingReview({ symbol, filing }: { symbol: string; filing: SecFiling }) {
-  const state = useFilingReview(symbol, filing.url);
-  if (state.review || state.busy || state.error) {
-    return <FilingReviewState state={state} />;
+function FilingReview({
+  entry,
+  onRun,
+  onApply,
+  onKeep,
+}: {
+  entry: ReviewEntry | undefined;
+  onRun: () => void;
+  onApply: () => void;
+  onKeep: () => void;
+}) {
+  if (entry && (entry.review || entry.busy || entry.error)) {
+    return <FilingReviewState entry={entry} onRun={onRun} onApply={onApply} onKeep={onKeep} />;
   }
   return (
     <div className="mt-1">
       <button
         type="button"
         className="rounded border border-slate-600 px-2 py-1 text-slate-200 hover:bg-slate-800"
-        onClick={state.run}
+        onClick={onRun}
       >
         Review
       </button>

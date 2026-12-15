@@ -37,7 +37,7 @@ import json
 import logging
 import re
 import threading
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime
 from typing import Any
@@ -872,11 +872,12 @@ def _candidate_for_url(symbol: str, url: str, *, session: Any) -> FilingRef:
     raise FilingNotFound(url)
 
 
-def remove_filing(symbol: str, url: str, *, session: Any = None) -> None:
+def remove_filing(symbol: str, url: str, *, session: Any = None) -> SigResult:
     """Permanently drop the in-window filing at ``url`` from the SEC cell.
 
     Raises ``FilingNotFound`` when ``url`` is not a current candidate or
     ownership filing. A repeat remove is a no-op. The score row is kept.
+    Returns the recomputed SEC cell state.
     """
     symbol = symbol.strip().upper()
     owned: httpx.Client | None = None
@@ -903,7 +904,40 @@ def remove_filing(symbol: str, url: str, *, session: Any = None) -> None:
 
     from app.services import market_data
 
-    market_data.drop_snapshot(symbol)
+    return market_data.refresh_sec(symbol)
+
+
+def remove_filings(symbol: str, urls: Iterable[str], *, session: Any = None) -> SigResult:
+    """Permanently drop every in-window filing in ``urls`` from the SEC cell.
+
+    Unknown or already-removed urls are ignored, so a repeat is a no-op. The
+    score rows are kept. One EDGAR lookup regardless of url count. Returns the
+    recomputed SEC cell state.
+    """
+    symbol = symbol.strip().upper()
+    wanted = {url for url in urls if url}
+    if wanted:
+        owned: httpx.Client | None = None
+        active = session
+        if active is None:
+            owned = httpx.Client(timeout=30.0)
+            active = owned
+        try:
+            info = edgar.get_filings(symbol, session=active)
+            accessions = {
+                cand.accession
+                for cand in (*_in_window(info.candidates), *_in_window(info.ownership))
+                if cand.url in wanted
+            }
+            for accession in accessions:
+                _save_dismissed(accession)
+        finally:
+            if owned is not None:
+                owned.close()
+
+    from app.services import market_data
+
+    return market_data.refresh_sec(symbol)
 
 
 def _parse_review(text: str) -> tuple[bool, int, str, str] | None:
@@ -1011,13 +1045,13 @@ def apply_review(
     result: tuple[int, str, str],
     *,
     session: Any = None,
-) -> Review:
+) -> SigResult:
     """Replace the stored score for the filing at ``url``.
 
     The row keeps the significance prompt key, so the next snapshot serves
     this score instead of re-reading the filing. Raises ``FilingNotFound``
     when the URL is not an in-window candidate, and ``ReviewUnavailable``
-    when the score cannot be stored.
+    when the score cannot be stored. Returns the recomputed SEC cell state.
     """
     symbol = symbol.strip().upper()
     score, direction, reason = result
@@ -1047,11 +1081,4 @@ def apply_review(
 
     from app.services import market_data
 
-    market_data.drop_snapshot(symbol)
-    return Review(
-        agrees=False,
-        score=score,
-        direction=direction,
-        reason=reason,
-        will_show=_will_show(score),
-    )
+    return market_data.refresh_sec(symbol)

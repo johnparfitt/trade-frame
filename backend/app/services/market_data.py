@@ -7,6 +7,11 @@ every request. yfinance (no API key) supplies the price metrics.
 unless `TF_UW_API_KEY` is set. `analyst_net` is the same key via
 `app.services.analysts` (upgrades minus downgrades, last 60 days). The SEC
 column comes from `app.services.sec_significance`.
+
+yfinance is touched in two places only: ``_daily_history`` (one year of daily
+bars) and the ``.info`` / ``.fast_info`` reads inside ``get_snapshot``. The
+metric helpers take that data and do not call yfinance, so a provider swap
+replaces those two reads.
 """
 
 from __future__ import annotations
@@ -98,6 +103,34 @@ def drop_snapshot(symbol: str) -> None:
         _cache.pop(symbol.strip().upper(), None)
 
 
+def refresh_sec(symbol: str) -> sec_significance.SigResult:
+    """Recompute only the SEC cell and patch a cached snapshot in place.
+
+    An SEC action (replace/remove) changes just the SEC column, so this reads
+    the cheap, cached SEC state (``sec_significance.lookup`` — EDGAR and the
+    per-accession scores are already cached) and updates the warm snapshot
+    without re-fetching price or UW data. If no snapshot is cached, the next
+    full read rebuilds it from the already-mutated SEC store, so it stays
+    consistent either way. Returns the new SEC state for a targeted
+    client-side cache update. Mirrors the SEC block in ``get_snapshot``.
+    """
+    symbol = symbol.strip().upper()
+    sig = sec_significance.lookup(symbol)
+    with _cache_lock:
+        entry = _cache.get(symbol)
+        if entry is not None:
+            _, snapshot = entry
+            snapshot.sec_filing_url = sig.url
+            snapshot.sec_filing_form = sig.form
+            snapshot.sec_filing_date = sig.date
+            snapshot.sec_significance = sig.score
+            snapshot.sec_significance_note = sig.note
+            snapshot.sec_significance_direction = sig.direction
+            snapshot.sec_filings = sig.filings
+            snapshot.sec_combined_text = sig.combined_text
+    return sig
+
+
 def _fi_get(fi, *keys: str):
     """Read a value from a yfinance fast_info object, tolerating key variants."""
     for key in keys:
@@ -122,9 +155,11 @@ def _as_float(val) -> float | None:
         return None
 
 
-def _pct_change_from_history(ticker: yf.Ticker) -> float | None:
+def _pct_change_from_history(hist: Any) -> float | None:
+    """Percent change from the last two closes of ``hist``."""
     try:
-        hist = ticker.history(period="5d", interval="1d")
+        if hist is None or hist.empty:
+            return None
         closes = hist["Close"].dropna()
         if len(closes) >= 2:
             prev, last = float(closes.iloc[-2]), float(closes.iloc[-1])
@@ -135,10 +170,10 @@ def _pct_change_from_history(ticker: yf.Ticker) -> float | None:
     return None
 
 
-def _compute_pct_change(ticker: yf.Ticker, last: float | None, prev: float | None) -> float | None:
+def _compute_pct_change(hist: Any, last: float | None, prev: float | None) -> float | None:
     if last and prev:
         return round((last - prev) / prev * 100.0, 2)
-    return _pct_change_from_history(ticker)
+    return _pct_change_from_history(hist)
 
 
 def _compute_range_position(
@@ -182,12 +217,20 @@ def _next_earnings(info: dict) -> str | None:
         return None
 
 
-def _year_history(ticker: yf.Ticker) -> Any:
-    """One year of daily bars for the ATR metric."""
+def _daily_history(ticker: yf.Ticker) -> Any:
+    """One year of daily bars. The only yfinance history fetch for a snapshot.
+
+    Price metrics are computed from this frame. A provider swap replaces this
+    function and the ``.info`` / ``.fast_info`` reads in ``get_snapshot``; the
+    helpers below take the frame and do not call yfinance.
+    """
     try:
-        return ticker.history(period="1y", interval="1d")
+        hist = ticker.history(period="1y", interval="1d")
     except Exception:
         return None
+    if hist is None or hist.empty:
+        return None
+    return hist
 
 
 def _compute_atr_pct_50(hist: Any, last_close: float | None) -> float | None:
@@ -250,26 +293,26 @@ def _compute_atr_pct_50(hist: Any, last_close: float | None) -> float | None:
         return None
 
 
-def _compute_adr_pct(ticker: yf.Ticker, lookback: int = 20) -> float | None:
-    """ADR% = average daily (High - Low) / Close over lookback days, as a percentage."""
+def _compute_adr_pct(hist: Any, lookback: int = 20) -> float | None:
+    """ADR% = average daily (High - Low) / Close over the last ``lookback`` bars."""
     try:
-        hist = ticker.history(period="3mo", interval="1d")
-        hist = hist.dropna(subset=["High", "Low", "Close"])
-        if len(hist) < lookback:
+        if hist is None or hist.empty:
             return None
-        recent = hist.iloc[-lookback:]
+        bars = hist.dropna(subset=["High", "Low", "Close"])
+        if len(bars) < lookback:
+            return None
+        recent = bars.iloc[-lookback:]
         daily_range_pct = (recent["High"] - recent["Low"]) / recent["Close"] * 100.0
         return round(float(daily_range_pct.mean()), 1)
     except Exception:
         return None
 
 
-def _compute_rvol(ticker: yf.Ticker) -> float | None:
-    """RVOL = current-day volume / trailing average daily volume (excluding today)."""
-    lookback = settings.rvol_lookback_days
+def _compute_rvol(hist: Any, lookback: int) -> float | None:
+    """RVOL = last bar's volume / trailing average daily volume (excluding that bar)."""
     try:
-        # Grab a bit more than the lookback to be safe with holidays/weekends.
-        hist = ticker.history(period=f"{lookback + 15}d", interval="1d")
+        if hist is None or hist.empty:
+            return None
         vols = hist["Volume"].dropna()
         vols = vols[vols > 0]
         if len(vols) < 2:
@@ -309,11 +352,11 @@ def get_snapshot(symbol: str) -> SymbolSnapshot:
             _fi_get(fi, "previousClose", "previous_close", "regularMarketPreviousClose")
         ) or _as_float(info.get("previousClose") or info.get("regularMarketPreviousClose"))
 
-        pct_change = _compute_pct_change(ticker, last, prev)
-        rvol = _compute_rvol(ticker)
-        year_history = _year_history(ticker)
-        atr_pct_50 = _compute_atr_pct_50(year_history, last)
-        adr_pct = _compute_adr_pct(ticker)
+        hist = _daily_history(ticker)
+        pct_change = _compute_pct_change(hist, last, prev)
+        rvol = _compute_rvol(hist, settings.rvol_lookback_days)
+        atr_pct_50 = _compute_atr_pct_50(hist, last)
+        adr_pct = _compute_adr_pct(hist)
 
         high52 = _as_float(_fi_get(fi, "yearHigh")) or _as_float(info.get("fiftyTwoWeekHigh"))
         low52 = _as_float(_fi_get(fi, "yearLow")) or _as_float(info.get("fiftyTwoWeekLow"))

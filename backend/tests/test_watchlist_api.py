@@ -408,14 +408,19 @@ def test_sec_review_apply_replaces_the_score(client, monkeypatch, significance_s
     )
 
     assert res.status_code == 200
-    assert res.json()["will_show"] is False
+    body = res.json()
+    # Score 28 is below the significance floor, so the filing leaves the cell.
+    assert body["sec_significance"] is None
+    assert body["sec_filings"] == []
     rows = _score_rows(significance_store)
     assert len(rows) == 1
     assert rows[0].accession == "acc-a"
     assert rows[0].score == 28
     assert rows[0].direction == "bullish"
     assert rows[0].reason == "It is a buyback"
-    assert "META" not in market_data._cache
+    # The snapshot is patched in place (not dropped), keeping warm price/UW data.
+    assert "META" in market_data._cache
+    assert market_data._cache["META"][1].sec_significance is None
 
 
 def test_sec_review_unknown_filing_is_404(client, monkeypatch, significance_store):
@@ -506,9 +511,10 @@ def test_remove_sec_filing_drops_it_from_the_row(client, monkeypatch, significan
     assert combined["sec_combined_text"] == "They belong together."
 
     removed = client.post("/api/watchlist/AAPL/sec-filings/remove", json={"url": url})
-    assert removed.status_code == 204
+    assert removed.status_code == 200
+    assert removed.json()["sec_significance"] == 80
     again = client.post("/api/watchlist/AAPL/sec-filings/remove", json={"url": url})
-    assert again.status_code == 204
+    assert again.status_code == 200
 
     row = client.get("/api/watchlist").json()[0]
     assert row["sec_significance"] == 80
@@ -533,3 +539,73 @@ def test_remove_sec_filing_drops_it_from_the_row(client, monkeypatch, significan
         json={"url": "https://www.sec.gov/missing-index.htm"},
     )
     assert missing.status_code == 404
+
+
+def test_remove_all_sec_filings_blanks_the_cell(client, monkeypatch, significance_store):
+    def run(prompt: str, *, model=None, client=None) -> str:  # noqa: ARG001
+        if "http://d1" in prompt:
+            return '{"score": 90, "direction": "bearish", "reason": "newest"}'
+        if "http://d2" in prompt:
+            return '{"score": 80, "direction": "bearish", "reason": "middle"}'
+        return '{"score": 70, "direction": "bearish", "reason": "oldest"}'
+
+    info = _filing_info(
+        ("acc-a", 1, "http://d1"),
+        ("acc-b", 2, "http://d2"),
+        ("acc-c", 3, "http://d3"),
+    )
+    _patch_filings(monkeypatch, info, run)
+    monkeypatch.setattr("app.services.market_data.get_snapshot", _snapshot_from_lookup)
+    market_data.drop_snapshot("AAPL")
+    client.post("/api/watchlist", json={"symbol": "AAPL"})
+
+    before = client.get("/api/watchlist").json()[0]
+    assert len(before["sec_filings"]) == 3
+
+    urls = [cand.url for cand in info.candidates]
+    removed = client.post("/api/watchlist/AAPL/sec-filings/remove-all", json={"urls": urls})
+    assert removed.status_code == 200
+    assert removed.json()["sec_significance"] is None
+    assert removed.json()["sec_filings"] == []
+    again = client.post("/api/watchlist/AAPL/sec-filings/remove-all", json={"urls": urls})
+    assert again.status_code == 200
+
+    row = client.get("/api/watchlist").json()[0]
+    assert row["sec_significance"] is None
+    assert row["sec_filings"] == []
+
+    with significance_store() as db:
+        for accession in ("acc-a", "acc-b", "acc-c"):
+            assert db.get(SecSignificanceScore, accession) is not None
+            assert db.get(SecDismissedFiling, accession) is not None
+
+
+def test_sec_action_patches_snapshot_in_place_without_rebuild(
+    client, monkeypatch, significance_store
+):
+    def run(prompt: str, *, model=None, client=None) -> str:  # noqa: ARG001
+        if "http://d1" in prompt:
+            return '{"score": 90, "direction": "bearish", "reason": "newest"}'
+        return '{"score": 80, "direction": "bearish", "reason": "older"}'
+
+    info = _filing_info(("acc-a", 1, "http://d1"), ("acc-b", 2, "http://d2"))
+    _patch_filings(monkeypatch, info, run)
+    monkeypatch.setattr("app.services.market_data.get_snapshot", _snapshot_from_lookup)
+    market_data.drop_snapshot("AAPL")
+    client.post("/api/watchlist", json={"symbol": "AAPL"})
+
+    warm = market_data._cache["AAPL"][1]
+    assert warm.sec_significance == 90
+    assert warm.company == "Apple Inc."  # warm, non-SEC data is present
+
+    url = info.candidates[0].url
+    res = client.post("/api/watchlist/AAPL/sec-filings/remove", json={"url": url})
+    assert res.status_code == 200
+    assert res.json()["sec_significance"] == 80
+
+    # Same object, mutated in place: SEC updated, price/identity untouched (no refetch).
+    patched = market_data._cache["AAPL"][1]
+    assert patched is warm
+    assert patched.sec_significance == 80
+    assert patched.company == "Apple Inc."
+    assert patched.last == 190.0

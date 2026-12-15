@@ -2,11 +2,14 @@
 
 Lists enriched rows, adds/removes symbols, and exposes the on-demand SEC
 filing actions (combined "Analyze together" brief, single-filing "Review",
-applying a confirmed review, and permanently removing one filing). Row
+applying a confirmed review, and permanently removing one filing or all of
+them). Row
 enrichment lives in
 ``app.services.watchlist``/``market_data``; the SEC actions in
 ``app.services.sec_significance``. None of these endpoints run on a schedule.
 """
+
+from dataclasses import asdict
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
@@ -14,9 +17,10 @@ from sqlalchemy.orm import Session
 from app.db.session import get_db
 from app.schemas import (
     SecBrief,
+    SecCellState,
+    SecFilingsRemoveRequest,
     SecReview,
     SecReviewRequest,
-    SecScoreApplied,
     SecScoreOverride,
     SymbolInput,
     WatchlistRow,
@@ -24,6 +28,20 @@ from app.schemas import (
 from app.services import market_data, sec_significance, watchlist
 
 router = APIRouter(prefix="/api/watchlist", tags=["watchlist"])
+
+
+def _cell_state(sig: sec_significance.SigResult) -> SecCellState:
+    """Map the recomputed SEC lookup onto the cell-state response."""
+    return SecCellState(
+        sec_filing_url=sig.url,
+        sec_filing_form=sig.form,
+        sec_filing_date=sig.date,
+        sec_significance=sig.score,
+        sec_significance_note=sig.note,
+        sec_significance_direction=sig.direction,
+        sec_filings=[asdict(filing) for filing in sig.filings],
+        sec_combined_text=sig.combined_text,
+    )
 
 
 @router.get("", response_model=list[WatchlistRow])
@@ -91,11 +109,11 @@ def sec_review(symbol: str, payload: SecReviewRequest) -> SecReview:
     )
 
 
-@router.post("/{symbol}/sec-review/apply", response_model=SecScoreApplied)
-def apply_sec_review(symbol: str, payload: SecScoreOverride) -> SecScoreApplied:
-    """Replace the stored score with the second read the user confirmed."""
+@router.post("/{symbol}/sec-review/apply", response_model=SecCellState)
+def apply_sec_review(symbol: str, payload: SecScoreOverride) -> SecCellState:
+    """Replace the stored score and return the updated SEC cell."""
     try:
-        applied = sec_significance.apply_review(
+        sig = sec_significance.apply_review(
             symbol,
             payload.url,
             (payload.score, payload.direction, payload.reason),
@@ -110,24 +128,26 @@ def apply_sec_review(symbol: str, payload: SecScoreOverride) -> SecScoreApplied:
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Could not store the replacement score.",
         ) from None
-    return SecScoreApplied(
-        score=applied.score,
-        direction=applied.direction,
-        reason=applied.reason,
-        will_show=applied.will_show,
-    )
+    return _cell_state(sig)
 
 
-@router.post("/{symbol}/sec-filings/remove", status_code=status.HTTP_204_NO_CONTENT)
-def remove_sec_filing(symbol: str, payload: SecReviewRequest) -> None:
-    """Drop one filing from the SEC cell for good. A repeat is a no-op."""
+@router.post("/{symbol}/sec-filings/remove", response_model=SecCellState)
+def remove_sec_filing(symbol: str, payload: SecReviewRequest) -> SecCellState:
+    """Drop one filing from the SEC cell for good and return the updated cell."""
     try:
-        sec_significance.remove_filing(symbol, payload.url)
+        sig = sec_significance.remove_filing(symbol, payload.url)
     except sec_significance.FilingNotFound:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="That filing is not in the current window.",
         ) from None
+    return _cell_state(sig)
+
+
+@router.post("/{symbol}/sec-filings/remove-all", response_model=SecCellState)
+def remove_sec_filings(symbol: str, payload: SecFilingsRemoveRequest) -> SecCellState:
+    """Drop every listed filing for good and return the updated cell. Misses are no-ops."""
+    return _cell_state(sec_significance.remove_filings(symbol, payload.urls))
 
 
 @router.delete("/{symbol}", status_code=status.HTTP_204_NO_CONTENT)

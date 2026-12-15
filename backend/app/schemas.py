@@ -58,6 +58,12 @@ class SecReviewRequest(BaseModel):
     url: str = Field(..., min_length=1)
 
 
+class SecFilingsRemoveRequest(BaseModel):
+    """Identify filings to drop in bulk by their EDGAR index URLs."""
+
+    urls: list[str] = Field(..., min_length=1)
+
+
 class SecReview(BaseModel):
     """A second read. The stored score is unchanged until the user confirms."""
 
@@ -93,13 +99,21 @@ class SecScoreOverride(BaseModel):
         return text
 
 
-class SecScoreApplied(BaseModel):
-    """The score now stored for that filing."""
+class SecCellState(BaseModel):
+    """The SEC cell after an action — the ``sec_*`` subset of ``WatchlistRow``.
 
-    score: int
-    direction: str
-    reason: str
-    will_show: bool
+    Returned by the apply/remove endpoints so the client can patch just that
+    cell into its cache without a full watchlist refetch (no yfinance/UW).
+    """
+
+    sec_filing_url: str | None = None
+    sec_filing_form: str | None = None
+    sec_filing_date: str | None = None
+    sec_significance: int | None = None
+    sec_significance_note: str | None = None
+    sec_significance_direction: str | None = None
+    sec_filings: list[SecFiling] = Field(default_factory=list)
+    sec_combined_text: str | None = None
 
 
 class WatchlistRow(BaseModel):
